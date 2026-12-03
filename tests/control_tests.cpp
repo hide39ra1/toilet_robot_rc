@@ -1,0 +1,181 @@
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+
+#include "motor_control.h"
+
+using namespace rover;
+
+namespace {
+
+RcSamples frame(std::uint64_t time, std::uint16_t ch1 = 1500, std::uint16_t ch2 = 1500,
+                std::uint16_t ch3 = 1000, std::uint16_t ch4 = 1000,
+                std::uint16_t ch5 = 1000, std::uint16_t ch6 = 1000)
+{
+  return {{{time, ch1, true}, {time, ch2, true}, {time, ch3, true},
+           {time, ch4, true}, {time, ch5, true}, {time, ch6, true}}};
+}
+
+RcState step(DrivePermission &permission, std::uint64_t time, std::uint16_t ch4,
+             std::uint16_t ch1 = 1500, std::uint16_t ch5 = 1000,
+             std::uint16_t ch6 = 1000, bool interlocksOk = true)
+{
+  return permission.update(decodeReceiver(frame(time, ch1, 1500, 1000, ch4, ch5, ch6), time),
+                           interlocksOk);
+}
+
+void arm(DrivePermission &permission, std::uint64_t start)
+{
+  for (unsigned frameIndex = 0; frameIndex <= 5; ++frameIndex) {
+    assert(step(permission, start + frameIndex * 20000, 1000) == RcState::Disabled);
+  }
+  for (unsigned frameIndex = 0; frameIndex <= 5; ++frameIndex) {
+    const auto state = step(permission, start + 120000 + frameIndex * 20000, 2000);
+    assert(state == (frameIndex == 5 ? RcState::Armed : RcState::WaitArm));
+  }
+}
+
+void testReceiver()
+{
+  RcSamples missing{};
+  auto input = decodeReceiver(missing, 1000);
+  assert(input.fault == InputFault::Missing && input.faultChannel == 1);
+  auto samples = frame(1000);
+  samples[5].seen = false;
+  input = decodeReceiver(samples, 1000);
+  assert(input.fault == InputFault::Missing && input.faultChannel == 6);
+  samples = frame(1000);
+  samples[4].timeUs = 0;
+  for (auto &sample : samples) {
+    if (sample.timeUs != 0) sample.timeUs = RC_TIMEOUT_US;
+  }
+  input = decodeReceiver(samples, RC_TIMEOUT_US);
+  assert(input.fault == InputFault::Stale && input.faultChannel == 5 &&
+         input.faultAgeUs == RC_TIMEOUT_US);
+
+  input = decodeReceiver(frame(1000, 1500, 1000, 1000, 2000), 1000);
+  assert(input.fault == InputFault::FailsafeCh2 && input.faultChannel == 2);
+  assert(decodeReceiver(frame(1000, 1500, 1060), 1000).fault == InputFault::Ch2Range);
+  assert(decodeReceiver(frame(1000, 1500, CH2_VALID_MIN_US), 1000).fault == InputFault::None);
+  assert(decodeReceiver(frame(1000, 1500, CH2_VALID_MAX_US), 1000).fault == InputFault::None);
+  input = decodeReceiver(frame(1000, 1500, 1500, 1500), 1000);
+  assert(input.fault == InputFault::SwitchRange && input.faultChannel == 3);
+  input = decodeReceiver(frame(1000, 1500, 1500, 1000, 1500), 1000);
+  assert(input.fault == InputFault::SwitchRange && input.faultChannel == 4);
+  input = decodeReceiver(frame(1000, 1500, 1500, 1000, 1000, 1000, 2200), 1000);
+  assert(input.fault == InputFault::PulseRange && input.faultChannel == 6);
+  assert(readSwitch(1300) == Switch::Off && readSwitch(1700) == Switch::On);
+  assert(readSwitch(1301) == Switch::Invalid && readSwitch(1699) == Switch::Invalid);
+
+  const auto left = decodeReceiver(frame(1000, 1500, 1500, 1000, 2000, 2000, 1000), 1000);
+  const auto right = decodeReceiver(frame(1000, 1500, 1500, 1000, 2000, 1000, 2000), 1000);
+  const auto both = decodeReceiver(frame(1000, 1500, 1500, 2000, 2000, 2000, 2000), 1000);
+  assert(left.enable && left.motion.wz == -1.0f && !left.speedHigh);
+  assert(right.enable && right.motion.wz == 1.0f && !right.speedHigh);
+  assert(both.motion.wz == 0.0f && !both.neutral() && both.speedHigh);
+  assert(decodeReceiver(frame(1000, 2000, 1900), 1000).motion.vx == 1.0f);
+  assert(decodeReceiver(frame(1000, 2000, 1900), 1000).motion.vy == 1.0f);
+}
+
+void testPermission()
+{
+  DrivePermission permission;
+  assert(step(permission, 0, 2000) == RcState::WaitArm);
+
+  // 同じOFFパルスを繰り返し評価しても、安定した複数サンプルにならない。
+  const auto singleOff = frame(1000);
+  assert(permission.update(decodeReceiver(singleOff, 1000), true) == RcState::Disabled);
+  assert(permission.update(decodeReceiver(singleOff, 40000), true) == RcState::Disabled);
+  assert(step(permission, 50000, 2000) == RcState::WaitArm);
+  assert(step(permission, 180000, 2000) == RcState::WaitArm);
+
+  for (unsigned n = 0; n <= 5; ++n) assert(step(permission, 200000 + n * 20000, 1000) == RcState::Disabled);
+  assert(step(permission, 320000, 2000, 1750) == RcState::WaitArm);
+  assert(step(permission, 500000, 2000) == RcState::WaitArm);
+  for (unsigned n = 0; n <= 5; ++n) assert(step(permission, 600000 + n * 20000, 1000) == RcState::Disabled);
+  assert(step(permission, 720000, 2000, 1500, 2000, 2000) == RcState::WaitArm);
+  assert(step(permission, 900000, 2000) == RcState::WaitArm);
+
+  arm(permission, 1000000);
+  assert(step(permission, 1221000, 2000, 1500, 1000, 1000, false) == RcState::Interlock);
+  assert(step(permission, 1300000, 2000) == RcState::WaitArm);
+  arm(permission, 1400000);
+
+  const auto lost = decodeReceiver(frame(1630000, 1500, 1000, 1000, 2000), 1630000);
+  assert(permission.update(lost, true) == RcState::InputFault);
+  assert(step(permission, 1700000, 2000) == RcState::WaitArm);
+  arm(permission, 1800000);
+  const auto stale = decodeReceiver(frame(2020000, 1500, 1500, 1000, 2000), 2020000 + RC_TIMEOUT_US);
+  assert(permission.update(stale, true) == RcState::InputFault);
+  assert(step(permission, 2200000, 2000) == RcState::WaitArm);
+  arm(permission, 2300000);
+  assert(step(permission, 2521000, 1000) == RcState::Disabled);
+}
+
+void testWheelConsole()
+{
+  WheelConsoleInput parser;
+  assert(parser.push('x') == ConsoleCommand::None);
+  assert(parser.push('1') == ConsoleCommand::None);
+  assert(parser.push('\r') == ConsoleCommand::None);
+  assert(parser.push('\n') == ConsoleCommand::None);
+  parser.push('1');
+  parser.push('2');
+  assert(parser.push('\n') == ConsoleCommand::None);
+  parser.push('2');
+  parser.reset();
+  assert(parser.push('\r') == ConsoleCommand::None);
+  parser.push('2');
+  assert(parser.push('\r') == ConsoleCommand::FrontRight);
+  assert(parser.push('\n') == ConsoleCommand::None);
+  parser.push('0');
+  assert(parser.push('\n') == ConsoleCommand::Stop);
+}
+
+void testWheelOutput()
+{
+  constexpr std::array<WheelLayout, MOTOR_COUNT> angled = {{
+    {100, -100, 45}, {100, 100, -45}, {-100, -100, -45}, {-100, 100, 45}
+  }};
+  constexpr std::array<WheelLayout, MOTOR_COUNT> parallel = {{
+    {100, -100, 0}, {100, 100, 0}, {-100, -100, 0}, {-100, 100, 0}
+  }};
+  WheelMix mix{};
+  assert(!calculateWheelMix(WHEEL_LAYOUT, mix));
+  assert(!calculateWheelMix(parallel, mix));
+  assert(calculateWheelMix(angled, mix));
+
+  for (const auto &speed : {LOW_SPEED, NORMAL_SPEED}) {
+    const auto left = wheelTargets(mix, {0, 0, -1}, speed);
+    const auto right = wheelTargets(mix, {0, 0, 1}, speed);
+    const auto combined = wheelTargets(mix, {1, 1, 1}, speed);
+    for (std::size_t wheel = 0; wheel < MOTOR_COUNT; ++wheel) {
+      assert(std::abs(left[wheel] + right[wheel]) < 1e-6f);
+      assert(std::abs(right[wheel]) > 0.0f);
+      assert(std::abs(combined[wheel]) <= speedLimit(speed) + 1e-6f);
+    }
+  }
+
+  WheelRamp ramp;
+  assert(ramp.update(0.18f, 0.18f, 0.10f, 1000) == 0.18f);
+  assert(ramp.update(-0.18f, 0.18f, 0.02f, 21000) > 0.0f);
+  assert(ramp.update(-0.18f, 0.18f, 0.10f, 121000) == 0.0f);
+  assert(ramp.update(-0.18f, 0.18f, 0.02f, 121000 + REVERSAL_ZERO_US - 1) == 0.0f);
+  assert(ramp.update(-0.18f, 0.18f, 0.02f, 121000 + REVERSAL_ZERO_US) < 0.0f);
+  ramp.stop(300000);
+  assert(ramp.update(0.18f, 0.18f, 0.10f, 300001) == 0.0f);
+  assert(ramp.update(0.10f, 0.10f, 0.10f, 300000 + REVERSAL_ZERO_US) == 0.10f);
+  assert(ramp.update(0.18f, 0.18f, 0.10f, 500000) == 0.18f);
+  assert(ramp.update(0.10f, 0.10f, 0.001f, 501000) <= 0.10f);
+}
+
+}  // namespace
+
+int main()
+{
+  testReceiver();
+  testPermission();
+  testWheelConsole();
+  testWheelOutput();
+  std::puts("RC decoding, arming, stops, console commands and wheel output tests passed.");
+}
