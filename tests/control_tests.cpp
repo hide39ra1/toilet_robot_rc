@@ -134,24 +134,28 @@ void testWheelConsole()
 
 void testWheelOutput()
 {
-  constexpr std::array<WheelLayout, MOTOR_COUNT> angled = {{
-    {100, -100, 45}, {100, 100, -45}, {-100, -100, -45}, {-100, 100, 45}
-  }};
+  constexpr std::array<WheelLayout, MOTOR_COUNT> unconfigured{};
   constexpr std::array<WheelLayout, MOTOR_COUNT> parallel = {{
     {100, -100, 0}, {100, 100, 0}, {-100, -100, 0}, {-100, 100, 0}
   }};
   WheelMix mix{};
-  assert(!calculateWheelMix(WHEEL_LAYOUT, mix));
+  assert(!calculateWheelMix(unconfigured, mix));
   assert(!calculateWheelMix(parallel, mix));
-  assert(calculateWheelMix(angled, mix));
+  assert(calculateWheelMix(WHEEL_LAYOUT, mix));
 
+  constexpr WheelValues moveRightSigns{{1, -1, -1, 1}};
+  constexpr WheelValues turnRightSigns{{1, -1, 1, -1}};
   for (const auto &speed : {LOW_SPEED, NORMAL_SPEED}) {
+    const auto forward = wheelTargets(mix, {1, 0, 0}, speed);
+    const auto moveRight = wheelTargets(mix, {0, 1, 0}, speed);
     const auto left = wheelTargets(mix, {0, 0, -1}, speed);
     const auto right = wheelTargets(mix, {0, 0, 1}, speed);
     const auto combined = wheelTargets(mix, {1, 1, 1}, speed);
     for (std::size_t wheel = 0; wheel < MOTOR_COUNT; ++wheel) {
+      assert(forward[wheel] > 0.0f);
+      assert(moveRight[wheel] * moveRightSigns[wheel] > 0.0f);
+      assert(right[wheel] * turnRightSigns[wheel] > 0.0f);
       assert(std::abs(left[wheel] + right[wheel]) < 1e-6f);
-      assert(std::abs(right[wheel]) > 0.0f);
       assert(std::abs(combined[wheel]) <= speedLimit(speed) + 1e-6f);
     }
   }

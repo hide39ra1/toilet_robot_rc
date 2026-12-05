@@ -61,9 +61,12 @@ struct WheelLayout {
   float rollingDeg;
 };
 
+// 仮のX配置。前後・左右の車輪中心間を450 mmと仮定。
 constexpr std::array<WheelLayout, MOTOR_COUNT> WHEEL_LAYOUT = {{
-  {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f},
-  {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}
+  { 225.0f, -225.0f,  45.0f},
+  { 225.0f,  225.0f, -45.0f},
+  {-225.0f, -225.0f, -45.0f},
+  {-225.0f,  225.0f,  45.0f}
 }};
 
 struct AxisCalibration {
