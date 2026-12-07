@@ -27,17 +27,17 @@ struct RcInput {
   std::uint8_t faultChannel = 0;  // 1始まり。0は異常なし。
   std::uint16_t faultPulse = 0;
   std::uint64_t faultAgeUs = 0;
-  Motion motion;
+  float forward = 0.0f;
+  float horizontal = 0.0f;
   bool speedHigh = false;
   bool enable = false;
-  bool left = false;
-  bool right = false;
+  bool rotationHeld = false;
   std::uint64_t enableSampleUs = 0;
   bool freshForArm = false;
 
   bool neutral() const
   {
-    return motion.vx == 0.0f && motion.vy == 0.0f && !left && !right;
+    return forward == 0.0f && horizontal == 0.0f && !rotationHeld;
   }
 };
 
@@ -77,7 +77,9 @@ inline RcInput decodeReceiver(const RcSamples &samples, std::uint64_t nowUs)
     return input;
   };
 
-  for (std::size_t index = 0; index < samples.size(); ++index) {
+  // CH5 は予備。パルスはログに残し、走行の成立条件には含めない。
+  constexpr std::array<std::size_t, 5> driveChannels{{0, 1, 2, 3, 5}};
+  for (const auto index : driveChannels) {
     const auto &sample = samples[index];
     if (!sample.seen) return setFault(InputFault::Missing, index);
     if (nowUs - sample.timeUs >= RC_TIMEOUT_US) return setFault(InputFault::Stale, index);
@@ -92,7 +94,7 @@ inline RcInput decodeReceiver(const RcSamples &samples, std::uint64_t nowUs)
     return setFault(InputFault::Ch2Range, 1);
   }
 
-  for (std::size_t index = 0; index < samples.size(); ++index) {
+  for (const auto index : driveChannels) {
     if (!inRange(samples[index].pulseUs, RC_PULSE_MIN_US, RC_PULSE_MAX_US)) {
       return setFault(InputFault::PulseRange, index);
     }
@@ -103,13 +105,42 @@ inline RcInput decodeReceiver(const RcSamples &samples, std::uint64_t nowUs)
 
   input.speedHigh = readSwitch(samples[2].pulseUs) == Switch::On;
   input.enable = readSwitch(samples[3].pulseUs) == Switch::On;
-  input.left = readSwitch(samples[4].pulseUs) == Switch::On;
-  input.right = readSwitch(samples[5].pulseUs) == Switch::On;
+  input.rotationHeld = readSwitch(samples[5].pulseUs) == Switch::On;
   input.enableSampleUs = samples[3].timeUs;
-  input.motion = {decodeAxis(ch2, CH2_AXIS), decodeAxis(samples[0].pulseUs, CH1_AXIS),
-                  static_cast<float>(input.right) - static_cast<float>(input.left)};
+  input.forward = decodeAxis(ch2, CH2_AXIS);
+  input.horizontal = decodeAxis(samples[0].pulseUs, CH1_AXIS);
   return input;
 }
+
+class HorizontalControl {
+public:
+  Motion update(const RcInput &input)
+  {
+    if (input.fault != InputFault::None) {
+      rotationWasHeld_ = false;
+      waitingForCenter_ = false;
+      return {};
+    }
+
+    // 旋回中にCH6を離した場合、残っているCH1の入力で横移動しない。
+    if (input.horizontal == 0.0f) {
+      waitingForCenter_ = false;
+    } else if (rotationWasHeld_ && !input.rotationHeld) {
+      waitingForCenter_ = true;
+    }
+    rotationWasHeld_ = input.rotationHeld;
+
+    if (waitingForCenter_) return {input.forward, 0.0f, 0.0f};
+    if (input.rotationHeld) return {input.forward, 0.0f, input.horizontal};
+    return {input.forward, input.horizontal, 0.0f};
+  }
+
+  bool waitingForCenter() const { return waitingForCenter_; }
+
+private:
+  bool rotationWasHeld_ = false;
+  bool waitingForCenter_ = false;
+};
 
 class DrivePermission {
 public:

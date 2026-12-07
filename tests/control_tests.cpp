@@ -45,13 +45,17 @@ void testReceiver()
   input = decodeReceiver(samples, 1000);
   assert(input.fault == InputFault::Missing && input.faultChannel == 6);
   samples = frame(1000);
-  samples[4].timeUs = 0;
+  samples[5].timeUs = 0;
   for (auto &sample : samples) {
     if (sample.timeUs != 0) sample.timeUs = RC_TIMEOUT_US;
   }
   input = decodeReceiver(samples, RC_TIMEOUT_US);
-  assert(input.fault == InputFault::Stale && input.faultChannel == 5 &&
+  assert(input.fault == InputFault::Stale && input.faultChannel == 6 &&
          input.faultAgeUs == RC_TIMEOUT_US);
+  samples = frame(1000);
+  samples[4].seen = false;
+  assert(decodeReceiver(samples, 1000).fault == InputFault::None);
+  assert(decodeReceiver(frame(1000, 1500, 1500, 1000, 1000, 1500), 1000).neutral());
 
   input = decodeReceiver(frame(1000, 1500, 1000, 1000, 2000), 1000);
   assert(input.fault == InputFault::FailsafeCh2 && input.faultChannel == 2);
@@ -67,14 +71,44 @@ void testReceiver()
   assert(readSwitch(1300) == Switch::Off && readSwitch(1700) == Switch::On);
   assert(readSwitch(1301) == Switch::Invalid && readSwitch(1699) == Switch::Invalid);
 
-  const auto left = decodeReceiver(frame(1000, 1500, 1500, 1000, 2000, 2000, 1000), 1000);
-  const auto right = decodeReceiver(frame(1000, 1500, 1500, 1000, 2000, 1000, 2000), 1000);
-  const auto both = decodeReceiver(frame(1000, 1500, 1500, 2000, 2000, 2000, 2000), 1000);
-  assert(left.enable && left.motion.wz == -1.0f && !left.speedHigh);
-  assert(right.enable && right.motion.wz == 1.0f && !right.speedHigh);
-  assert(both.motion.wz == 0.0f && !both.neutral() && both.speedHigh);
-  assert(decodeReceiver(frame(1000, 2000, 1900), 1000).motion.vx == 1.0f);
-  assert(decodeReceiver(frame(1000, 2000, 1900), 1000).motion.vy == 1.0f);
+  const auto released = decodeReceiver(frame(1000, 1500, 1500, 1000, 2000, 2000, 1000), 1000);
+  const auto held = decodeReceiver(frame(1000, 1500, 1500, 2000, 2000, 1000, 2000), 1000);
+  assert(released.enable && !released.rotationHeld && released.neutral() && !released.speedHigh);
+  assert(held.enable && held.rotationHeld && !held.neutral() && held.speedHigh);
+  assert(decodeReceiver(frame(1000, 2000, 1900), 1000).forward == 1.0f);
+  assert(decodeReceiver(frame(1000, 2000, 1900), 1000).horizontal == 1.0f);
+}
+
+void testHorizontalControl()
+{
+  HorizontalControl control;
+  const auto move = [&](std::uint16_t ch1, std::uint16_t ch6, std::uint16_t ch2 = 1500) {
+    return control.update(decodeReceiver(frame(1000, ch1, ch2, 1000, 2000, 2000, ch6), 1000));
+  };
+
+  const auto slideRight = move(2000, 1000, 1900);
+  assert(slideRight.vx == 1.0f && slideRight.vy == 1.0f && slideRight.wz == 0.0f);
+  const auto slideLeft = move(1000, 1000, 1100);
+  assert(slideLeft.vx == -1.0f && slideLeft.vy == -1.0f && slideLeft.wz == 0.0f);
+  const auto turnLeft = move(1000, 2000);
+  assert(turnLeft.vx == 0.0f && turnLeft.vy == 0.0f && turnLeft.wz == -1.0f);
+  const auto turnRight = move(2000, 2000);
+  assert(turnRight.vy == 0.0f && turnRight.wz == 1.0f);
+
+  const auto released = move(2000, 1000, 1900);
+  assert(released.vx == 1.0f && released.vy == 0.0f && released.wz == 0.0f);
+  assert(control.waitingForCenter());
+  assert(move(1000, 1000).vy == 0.0f);
+  assert(move(1000, 2000).wz == 0.0f);
+  move(1500, 1000);
+  assert(!control.waitingForCenter());
+  assert(move(2000, 1000).vy == 1.0f);
+
+  move(2000, 2000);
+  move(2000, 1000);
+  const auto lost = move(2000, 1500);
+  assert(lost.vx == 0.0f && lost.vy == 0.0f && lost.wz == 0.0f);
+  assert(!control.waitingForCenter());
 }
 
 void testPermission()
@@ -97,6 +131,7 @@ void testPermission()
   assert(step(permission, 900000, 2000) == RcState::WaitArm);
 
   arm(permission, 1000000);
+  assert(step(permission, 1220500, 2000, 1500, 2000) == RcState::Armed);
   assert(step(permission, 1221000, 2000, 1500, 1000, 1000, false) == RcState::Interlock);
   assert(step(permission, 1300000, 2000) == RcState::WaitArm);
   arm(permission, 1400000);
@@ -178,6 +213,7 @@ void testWheelOutput()
 int main()
 {
   testReceiver();
+  testHorizontalControl();
   testPermission();
   testWheelConsole();
   testWheelOutput();

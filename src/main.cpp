@@ -166,10 +166,10 @@ bool anyMotorOutput()
   return false;
 }
 
-void moveRover(const RcInput &input, float dt, std::uint64_t nowUs)
+void moveRover(const Motion &motion, bool speedHigh, float dt, std::uint64_t nowUs)
 {
-  const auto &speed = input.speedHigh ? NORMAL_SPEED : LOW_SPEED;
-  const auto targets = wheelTargets(wheelMix, input.motion, speed);
+  const auto &speed = speedHigh ? NORMAL_SPEED : LOW_SPEED;
+  const auto targets = wheelTargets(wheelMix, motion, speed);
   const auto cap = speedLimit(speed);
   for (std::size_t index = 0; index < motorOutputs.size(); ++index) {
     if (!writeMotor(index, ramps[index].update(targets[index], cap, dt, nowUs))) return;
@@ -284,24 +284,26 @@ const char *gateName(OutputGate gate)
   return "UNKNOWN";
 }
 
-void logStatus(const InputSnapshot &sample, const RcInput &input, RcState state, OutputGate gate,
-               std::uint64_t peakLoopUs)
+void logStatus(const InputSnapshot &sample, const RcInput &input, const Motion &motion,
+               bool waitingForCenter, RcState state, OutputGate gate, std::uint64_t peakLoopUs)
 {
   char line[384];
   const auto &raw = sample.samples;
+  const char *horizontal = waitingForCenter ? "CENTER_REQUIRED"
+                           : input.rotationHeld ? "ROTATION" : "LATERAL";
   const float cap = wheelTestMode ? WHEEL_TEST_PWM : speedLimit(input.speedHigh ? NORMAL_SPEED : LOW_SPEED);
   const int count = std::snprintf(line, sizeof(line),
     "RC: %u %u %u %u %u %u | vx=%+.2f vy=%+.2f wz=%+.2f | SPEED=%s PWM_LIMIT=%.2f"
-    " | STATE=%s GATE=%s MOTOR_PWM=%s (%u/%u/%u/%u) | CH4=%s CH5=%s CH6=%s"
+    " | STATE=%s GATE=%s MOTOR_PWM=%s (%u/%u/%u/%u) | CH4=%s CH6=%s HORIZONTAL=%s"
     " | INPUT=%s CH=%u US=%u AGE_US=%llu | ESTOP=%s PEAK_LOOP_US=%llu\n",
     static_cast<unsigned>(raw[0].pulseUs), static_cast<unsigned>(raw[1].pulseUs),
     static_cast<unsigned>(raw[2].pulseUs), static_cast<unsigned>(raw[3].pulseUs),
     static_cast<unsigned>(raw[4].pulseUs), static_cast<unsigned>(raw[5].pulseUs),
-    input.motion.vx, input.motion.vy, input.motion.wz, input.speedHigh ? "NORMAL" : "LOW", cap,
+    motion.vx, motion.vy, motion.wz, input.speedHigh ? "NORMAL" : "LOW", cap,
     stateName(state), gateName(gate), anyMotorOutput() ? "ON" : "ZERO",
     static_cast<unsigned>(motorOutputs[0].duty), static_cast<unsigned>(motorOutputs[1].duty),
     static_cast<unsigned>(motorOutputs[2].duty), static_cast<unsigned>(motorOutputs[3].duty),
-    input.enable ? "ON" : "OFF", input.left ? "ON" : "OFF", input.right ? "ON" : "OFF",
+    input.enable ? "ON" : "OFF", input.rotationHeld ? "ON" : "OFF", horizontal,
     inputFaultName(input.fault), static_cast<unsigned>(input.faultChannel),
     static_cast<unsigned>(input.faultPulse), static_cast<unsigned long long>(input.faultAgeUs),
     sample.estopClosed ? "CLOSED" : "OPEN", static_cast<unsigned long long>(peakLoopUs));
@@ -338,6 +340,7 @@ void setup()
 void loop()
 {
   static DrivePermission permission;
+  static HorizontalControl horizontalControl;
   static std::uint64_t previousLoopUs = esp_timer_get_time();
   static std::uint64_t peakLoopUs = 0;
   static std::uint32_t previousLogMs = 0;
@@ -351,6 +354,7 @@ void loop()
   const bool loopOk = intervalUs < LOOP_GAP_US;
 
   const auto input = decodeReceiver(sample.samples, sample.nowUs);
+  const auto motion = horizontalControl.update(input);
   const auto gate = checkOutputGate(sample, loopOk);
   const auto state = permission.update(input, gate == OutputGate::Ready || gate == OutputGate::MonitorOnly);
   const bool allowed = state == RcState::Armed && gate == OutputGate::Ready;
@@ -361,7 +365,7 @@ void loop()
   } else if constexpr (!monitorMode) {
     if (allowed) {
       const float dt = std::min(static_cast<float>(intervalUs) * 1e-6f, 0.05f);
-      moveRover(input, dt, sample.nowUs);
+      moveRover(motion, input.speedHigh, dt, sample.nowUs);
     }
   }
 
@@ -377,7 +381,7 @@ void loop()
     previousState = state;
     previousGate = reportedGate;
     previousLogMs = nowMs;
-    logStatus(sample, input, state, reportedGate, peakLoopUs);
+    logStatus(sample, input, motion, horizontalControl.waitingForCenter(), state, reportedGate, peakLoopUs);
     peakLoopUs = 0;
   }
   delay(5);
