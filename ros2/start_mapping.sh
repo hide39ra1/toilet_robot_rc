@@ -22,5 +22,7 @@ fi
 
 lidar_port=${1:-/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0}
 
-# この機体の取り付け設定。X Y Z ROLL PITCH YAW をすべて0にする。
-exec bash "$mapping_script" "$lidar_port" 0 0 0 0 0 0
+# この機体ではSDKの0°が正面。sllidar_ros2の角度変換に合わせて
+# laserフレームを車体に対して180°回し、正面をbase_linkの+Xに合わせる。
+laser_yaw=3.141592653589793
+exec bash "$mapping_script" "$lidar_port" 0 0 0 0 0 "$laser_yaw"
