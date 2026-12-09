@@ -11,7 +11,7 @@ async function afterAction() {
 function refresh() {
   if (!map) return;
   const busy = !status || status.busy;
-  const allowed = Boolean(status && (!status.live || status.ready));
+  const allowed = Boolean(status?.ready);
   const available = (name) => {
     const p = map.goals[name];
     return p && grid[p.row * map.width + p.column] === 0;
@@ -19,7 +19,7 @@ function refresh() {
   $("initial").disabled = busy || !available("station");
   for (const button of destinationButtons) {
     const name = button.dataset.go;
-    button.disabled = busy || !allowed || !available(name) || (!status.live && !available("station"));
+    button.disabled = busy || !allowed || !available(name);
     button.setAttribute("aria-current", String(status && status.goal === name));
   }
 }
@@ -36,7 +36,6 @@ for (const button of destinationButtons) {
 async function poll() {
   const previousStatus = status;
   status = await api("/api/status");
-  $("mode").textContent = status.live ? "実機接続" : "プレビュー";
   $("status").textContent = status.state;
   $("detail").textContent = status.detail;
   refresh();

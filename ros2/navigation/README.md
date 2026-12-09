@@ -18,15 +18,7 @@
 
 元の地図は保存したまま、編集済みの `map.yaml`・PGMと `stations.json` を既定で `~/.toilet-robot-navigation/地図ごとのID/` に保存します。編集済み地図のパスは編集画面の上部と端末に表示されます。別のPCで走行用を起動するときは、編集済み地図のフォルダごとJetsonにコピーしてください。縮尺と座標原点は元の地図を使います。
 
-## 地点指定走行用
-
-`--map` に編集画面に表示された**保存済み**の `map.yaml` を指定します。地図と地点は起動時に読み込まれます。編集後の内容を反映するには、走行用を終了して起動し直します。
-
-    python ros2/navigation/drive.py --map "/path/to/saved/map.yaml"
-
-表示された `http://127.0.0.1:8788` をブラウザで開き、登録済みの地点を押して経路を確認します。このコマンドでは画面上で経路を確認できます。Jetsonで車輪を制御する場合は以下の実機モードを使います。
-
-### Jetsonで実機を確認する
+## Jetsonで地点指定走行を起動する
 
 ROS 2 Jazzyの環境と、ビルド済みの `toilet_robot_mapping`、`sllidar_ros2`、`rf2o_laser_odometry` を読み込みます。Navigation2（NavFn、DWB、AMCL、Collision Monitorを含む）、`python3-yaml`、`python3-serial` が必要です。ESP32には同じ版のファームウェアを `floor-trial` タスクで書き込みます。
 
@@ -35,14 +27,15 @@ ROS 2 Jazzyの環境と、ビルド済みの `toilet_robot_mapping`、`sllidar_r
 
 マッピングや壁沿い試験を終了してLiDAR・ESP32のシリアルポートを空け、編集用が保存した `map.yaml` を指定します。実機の外形、80% PWMで測った前進・横・旋回の速度、車体外形からの停止余裕を入力します。停止余裕には検出・通信・制動の間に進む距離を含めます。
 
+    read -r -p '保存済み地図のパス: ' saved_map
     read -r -p '車体長さ(m) 幅(m) 80%時の前進(m/s) 横(m/s) 旋回(rad/s) 停止余裕(m): ' length width forward sideways turn margin
-    python3 ros2/navigation/drive.py --map /path/to/saved/map.yaml --live \
+    python3 ros2/navigation/drive.py --map "$saved_map" \
       --length "$length" --width "$width" --max-forward "$forward" --max-sideways "$sideways" \
       --max-turn "$turn" --stop-margin "$margin"
 
 初回は車輪を浮かせて停止指令を確認します。床上では機体をステーションの位置・向きに合わせ、「ステーションに置いた機体の位置を設定」を押します。走行前は手動コントローラーを中立、CH5をOFFにします。待機中になったら行き先を選びます。USBポート名が変わった場合は `--lidar` と `--serial` で指定できます。マッピングで確認した180°の向き補正を使います。
 
-実機モードの起動中は同じ地図と地点の保存がロックされます。変更するときは走行用を終了し、編集用で保存してから走行用を起動し直します。再起動後はステーションで初期位置を設定してください。ROS 2のログは編集済み地図の隣の `navigation.log` にあります。
+走行用の起動中は同じ地図と地点の保存がロックされます。変更するときは走行用を終了し、編集用で保存してから走行用を起動し直します。再起動後はステーションで初期位置を設定してください。ROS 2のログは編集済み地図の隣の `navigation.log` にあります。
 
 ブラウザはJetson上の `http://127.0.0.1:8788` を開きます。Windowsのブラウザから直接使う場合は、SSHが利用できるJetsonに対し、PuTTYの **Connection → SSH → Tunnels** で Source port を `8788`、Destination を `127.0.0.1:8788` に指定して接続します。その状態で、Windowsのブラウザから同じURLを開きます。
 
@@ -60,7 +53,7 @@ ROS 2 Jazzyの環境と、ビルド済みの `toilet_robot_mapping`、`sllidar_r
     g++ -std=c++17 -I include ros2/navigation/tests/navigation_serial.cpp -o navigation_serial_test
     ./navigation_serial_test
 
-編集画面と走行画面の操作の独立、地図保存・復元、障害物を避ける試験経路、座標変換、編集済み地図の参照とUSB指令の変換を確認します。
+編集画面と走行画面の操作の独立、地図保存・復元、走行用の起動と地点・停止指令の受け渡し、座標変換、編集済み地図の参照とUSB指令の変換を確認します。
 
     cd ros2/navigation
     python -B -m unittest discover -s tests

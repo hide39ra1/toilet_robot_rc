@@ -18,7 +18,6 @@ h1 { font-size: 1.42rem; margin: 0; letter-spacing: .025em; }
 h2 { font-size: 1.08rem; margin: 0; }
 p { margin: .35rem 0 0; }
 .bar p { color: #c8dbd0; font-size: .85rem; }
-.mode { padding: .45rem .8rem; background: #284d3f; color: #e1f5e9; border-radius: 6px; white-space: nowrap; }
 main { display: grid; grid-template-columns: minmax(0, 2.25fr) minmax(245px, .9fr); gap: 20px; max-width: 1328px; margin: 22px auto; padding: 0 24px; align-items: start; }
 .workspace, .panel { background: #ffffff; border: 1px solid var(--line); border-radius: 10px; }
 .heading { display: flex; align-items: center; justify-content: space-between; padding: 16px 19px; }

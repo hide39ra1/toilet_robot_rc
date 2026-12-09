@@ -1,14 +1,16 @@
 import base64
 from http.client import HTTPConnection
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from types import SimpleNamespace
 import unittest
+from unittest.mock import MagicMock, Mock, patch
 
 import yaml
 
-from drive import DriveControls
+from drive import DriveControls, main as drive_main
 from edit_map import MapEditor
 from map_store import FREE, WALL, UNKNOWN, MapStore, lock_map, read_pgm
 from nav_config import parameters
@@ -54,17 +56,35 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(read_pgm((reloaded.directory / config["image"]).read_bytes())[-1][44:47],
                          bytes([254, 0, 128]))
 
-    def test_preview_does_not_cross_edited_obstacle(self):
-        cells = bytearray(self.store.cells)
-        cells[44] = WALL
-        self.store.save_map(cells)
-        driver = DriveControls(MapStore.open_saved(self.store.map_path))
-        driver.change("/api/go", {"name": "a"})
-        route = driver.status()["path"]
-        self.assertTrue(route[0]["row"] == 4.5 and route[-1]["column"] == 7.5)
-        self.assertNotIn({"column": 4.5, "row": 4.5}, route)
+    def test_drive_controls_pass_destinations_and_stop_to_navigation(self):
+        bridge = Mock()
+        driver = DriveControls(MapStore.open_saved(self.store.map_path), bridge)
+        driver.change("/api/initial", {})
+        bridge.submit.assert_called_once_with("initial", "station", self.store.pose("station"))
+        for name in ("a", "b", "station"):
+            driver.change("/api/go", {"name": name})
+            bridge.submit.assert_called_with("go", name, self.store.pose(name))
         driver.change("/api/stop", {})
-        self.assertEqual(driver.status()["path"], [])
+        bridge.submit.assert_called_with("stop")
+        x, y, heading = self.store.pose("a")
+        bridge.snapshot.return_value = {"robot": (x, y, heading), "path": [(x, y)]}
+        status = driver.status(operator=True)
+        bridge.browser_heartbeat.assert_called_once_with()
+        self.assertAlmostEqual(status["robot"]["column"], 7.5)
+        self.assertAlmostEqual(status["path"][0]["row"], 4.5)
+
+    def test_default_drive_invocation_starts_live_navigation(self):
+        bridge, server = MagicMock(), MagicMock()
+        live = SimpleNamespace(LiveNavigation=Mock(return_value=bridge))
+        arguments = ["drive.py", "--map", str(self.store.map_path),
+                     "--length", ".60", "--width", ".55", "--max-forward", ".4",
+                     "--max-sideways", ".3", "--max-turn", ".5", "--stop-margin", ".65"]
+        with patch.object(sys, "argv", arguments), patch.dict(sys.modules, {"live": live}), \
+                patch("drive.make_server", return_value=server), patch("builtins.print"):
+            self.assertEqual(drive_main(), 0)
+        self.assertEqual(live.LiveNavigation.call_args.args[1], self.store.map_path)
+        bridge.__enter__.assert_called_once()
+        server.__enter__.return_value.serve_forever.assert_called_once_with()
 
     def test_saved_pose_round_trips_the_map_origin_rotation(self):
         result = self.store.cell_pose(*self.store.pose("a"))
@@ -77,8 +97,10 @@ class PrototypeTest(unittest.TestCase):
         cells[47] = WALL
         old = self.store.revision
         self.store.save_map(cells)
+        bridge = Mock()
         with self.assertRaises(ValueError):
-            DriveControls(MapStore.open_saved(self.store.map_path)).change("/api/go", {"name": "a"})
+            DriveControls(MapStore.open_saved(self.store.map_path), bridge).change("/api/go", {"name": "a"})
+        bridge.submit.assert_not_called()
         with self.assertRaises(ValueError):
             self.editor.change("/api/map", {"revision": old, "cells": base64.b64encode(cells).decode()})
 
@@ -101,7 +123,7 @@ class PrototypeTest(unittest.TestCase):
             driver_map.save_map(driver_map.cells)
 
     def test_http_controls_are_separate(self):
-        driver = DriveControls(MapStore.open_saved(self.store.map_path))
+        driver = DriveControls(MapStore.open_saved(self.store.map_path), Mock())
         for page, app, status, forbidden, page_label, absent_id in (
                 ("editor", self.editor, None, "/api/go", "地図編集", 'id="stop"'),
                 ("drive", driver, driver.status, "/api/map", "地点指定走行", 'id="save-map"')):
