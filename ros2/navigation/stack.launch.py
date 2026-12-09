@@ -2,6 +2,7 @@
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
+from launch.conditions import UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -10,6 +11,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 def generate_launch_description():
     params = LaunchConfiguration("params")
     lidar = LaunchConfiguration("lidar")
+    odometry_only = LaunchConfiguration("odometry_only")
     managed = [
         ("nav2_map_server", "map_server", "map_server"),
         ("nav2_amcl", "amcl", "amcl"),
@@ -19,8 +21,9 @@ def generate_launch_description():
         ("nav2_collision_monitor", "collision_monitor", "collision_monitor"),
     ]
     return LaunchDescription([
-        DeclareLaunchArgument("params"),
+        DeclareLaunchArgument("params", default_value=""),
         DeclareLaunchArgument("lidar"),
+        DeclareLaunchArgument("odometry_only", default_value="false"),
         Node(package="tf2_ros", executable="static_transform_publisher",
              arguments=["--x", "0", "--y", "0", "--z", "0", "--yaw", "3.141592653589793",
                         "--frame-id", "base_link", "--child-frame-id", "laser"]),
@@ -36,8 +39,10 @@ def generate_launch_description():
                           "base_frame_id": "base_link", "odom_frame_id": "odom",
                           "init_pose_from_topic": "", "freq": 10.0}]),
         *(Node(package=package, executable=executable, name=name, parameters=[params], output="screen",
+               condition=UnlessCondition(odometry_only),
                remappings=[("cmd_vel", "/cmd_vel_nav")] if name == "controller_server" else [])
           for package, executable, name in managed),
         Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="lifecycle_manager",
+             condition=UnlessCondition(odometry_only),
              parameters=[{"autostart": True, "node_names": [name for _, _, name in managed]}]),
     ])

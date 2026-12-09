@@ -9,11 +9,11 @@ from threading import RLock
 
 import yaml
 
+from calibrate import CALIBRATION_PATH, LIDAR, SPEED_KEYS, parse_speeds, read_speeds
 from map_store import STATIONS, MapStore, lock_map
 from server import make_server
 
 
-LIDAR = "/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0"
 ESP32 = "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5CF9123336-if00"
 
 
@@ -58,9 +58,11 @@ def main():
     parser.add_argument("--serial", default=ESP32)
     parser.add_argument("--length", type=float, required=True, help="vehicle length including protrusions (m)")
     parser.add_argument("--width", type=float, required=True, help="vehicle width including protrusions (m)")
-    parser.add_argument("--max-forward", type=float, required=True, help="forward speed measured at 80%% PWM (m/s)")
-    parser.add_argument("--max-sideways", type=float, required=True, help="sideways speed measured at 80%% PWM (m/s)")
-    parser.add_argument("--max-turn", type=float, required=True, help="angular speed measured at 80%% PWM (rad/s)")
+    parser.add_argument("--calibration", type=Path, default=CALIBRATION_PATH,
+                        help="speed measurements saved by calibrate.py")
+    parser.add_argument("--max-forward", type=float, help="override measured speeds together (m/s)")
+    parser.add_argument("--max-sideways", type=float, help="override measured speeds together (m/s)")
+    parser.add_argument("--max-turn", type=float, help="override measured speeds together (rad/s)")
     parser.add_argument("--stop-margin", type=float, required=True,
                         help="clearance beyond the footprint, including stopping distance (m)")
     parser.add_argument("--min-pwm", type=float, default=0.0, help="optional measured minimum drive PWM, 0 to 0.8")
@@ -69,12 +71,17 @@ def main():
         parser.error("--port は1〜65535を指定してください")
     if not 0 <= args.min_pwm <= 0.80:
         parser.error("--min-pwm は0〜0.8を指定してください")
-    physical = (args.length, args.width, args.max_forward, args.max_sideways, args.max_turn, args.stop_margin)
+    physical = (args.length, args.width, args.stop_margin)
     if any(not math.isfinite(v) or v <= 0 for v in physical):
-        parser.error("車体寸法・走行速度・停止余裕には正の実測値を指定してください")
+        parser.error("車体寸法と停止余裕には正の値を指定してください")
     if Path(args.lidar).resolve() == Path(args.serial).resolve():
         parser.error("LiDARとESP32には別のUSBポートを指定してください")
     try:
+        specified = {key: getattr(args, key) for key in SPEED_KEYS}
+        speeds = (read_speeds(args.calibration) if all(value is None for value in specified.values())
+                  else parse_speeds(specified))
+        for key, speed in speeds.items():
+            setattr(args, key, speed)
         from live import LiveNavigation
 
         with ExitStack() as cleanup:

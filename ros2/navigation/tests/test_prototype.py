@@ -1,5 +1,7 @@
 import base64
 from http.client import HTTPConnection
+import json
+import math
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -10,6 +12,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import yaml
 
+from calibrate import measured_speed, read_speeds
 from drive import DriveControls, main as drive_main
 from edit_map import MapEditor
 from map_store import FREE, WALL, UNKNOWN, MapStore, lock_map, read_pgm
@@ -76,15 +79,40 @@ class PrototypeTest(unittest.TestCase):
     def test_default_drive_invocation_starts_live_navigation(self):
         bridge, server = MagicMock(), MagicMock()
         live = SimpleNamespace(LiveNavigation=Mock(return_value=bridge))
+        calibration = self.root / "speeds.json"
+        calibration.write_text(json.dumps({"pwm": .8, "max_forward": .4,
+                                           "max_sideways": .3, "max_turn": .5}), encoding="utf-8")
         arguments = ["drive.py", "--map", str(self.store.map_path),
-                     "--length", ".60", "--width", ".55", "--max-forward", ".4",
-                     "--max-sideways", ".3", "--max-turn", ".5", "--stop-margin", ".65"]
+                     "--length", ".60", "--width", ".55", "--calibration", str(calibration),
+                     "--stop-margin", ".65"]
         with patch.object(sys, "argv", arguments), patch.dict(sys.modules, {"live": live}), \
                 patch("drive.make_server", return_value=server), patch("builtins.print"):
             self.assertEqual(drive_main(), 0)
         self.assertEqual(live.LiveNavigation.call_args.args[1], self.store.map_path)
+        self.assertEqual(live.LiveNavigation.call_args.args[0].max_sideways, .3)
         bridge.__enter__.assert_called_once()
         server.__enter__.return_value.serve_forever.assert_called_once_with()
+
+    def test_calibration_measures_body_axes_and_wrapped_yaw(self):
+        times = [index / 10 for index in range(31)]
+        forward = [(t, 0, .4 * t, math.pi / 2) for t in times]
+        sideways = [(t, .3 * t, 0, math.pi / 2) for t in times]
+        turn = [(t, 0, 0, math.remainder(3.0 + .5 * t, math.tau)) for t in times]
+        self.assertAlmostEqual(measured_speed(forward, 0), .4)
+        self.assertAlmostEqual(measured_speed(sideways, 1), .3)
+        self.assertAlmostEqual(measured_speed(turn, 2), .5)
+        with self.assertRaisesRegex(ValueError, "データが不足"):
+            measured_speed(forward, 1)
+        with self.assertRaisesRegex(ValueError, "データが不足"):
+            measured_speed([(t, 0, 0, 0) for t in times], 0)
+
+    def test_calibration_refuses_missing_or_invalid_data(self):
+        path = self.root / "speeds.json"
+        with self.assertRaisesRegex(ValueError, "calibrate.py"):
+            read_speeds(path)
+        path.write_text('{"pwm": 0.5}', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "手動80%"):
+            read_speeds(path)
 
     def test_saved_pose_round_trips_the_map_origin_rotation(self):
         result = self.store.cell_pose(*self.store.pose("a"))

@@ -25,13 +25,17 @@ ROS 2 Jazzyの環境と、ビルド済みの `toilet_robot_mapping`、`sllidar_r
     source /opt/ros/jazzy/setup.bash
     source ~/toilet_robot_ros2/install/setup.bash
 
-マッピングや壁沿い試験を終了してLiDAR・ESP32のシリアルポートを空け、編集用が保存した `map.yaml` を指定します。実機の外形、80% PWMで測った前進・横・旋回の速度、車体外形からの停止余裕を入力します。停止余裕には検出・通信・制動の間に進む距離を含めます。
+マッピングや壁沿い試験を終了してLiDAR・ESP32のシリアルポートを空けます。最初に、手動操作を80%に合わせて速度を計測します。
+
+    python3 ros2/navigation/calibrate.py
+
+計測プログラムはLiDARのオドメトリを読み取ります。各案内で Enter を押し、手動で前進・横移動・旋回を順に行います。結果は `~/.toilet-robot-navigation/speeds.json` に保存されます。以降は保存された速度が自動で読み込まれます。走行条件が変わったときは計測をやり直してください。
+
+編集用が保存した `map.yaml` を指定します。次のコマンドは車体0.60 m四方、停止余裕0.20 mの設定です。停止余裕には検出・通信・制動の間に進む距離を含めます。
 
     read -r -p '保存済み地図のパス: ' saved_map
-    read -r -p '車体長さ(m) 幅(m) 80%時の前進(m/s) 横(m/s) 旋回(rad/s) 停止余裕(m): ' length width forward sideways turn margin
     python3 ros2/navigation/drive.py --map "$saved_map" \
-      --length "$length" --width "$width" --max-forward "$forward" --max-sideways "$sideways" \
-      --max-turn "$turn" --stop-margin "$margin"
+      --length 0.60 --width 0.60 --stop-margin 0.20
 
 初回は車輪を浮かせて停止指令を確認します。床上では機体をステーションの位置・向きに合わせ、「ステーションに置いた機体の位置を設定」を押します。走行前は手動コントローラーを中立、CH5をOFFにします。待機中になったら行き先を選びます。USBポート名が変わった場合は `--lidar` と `--serial` で指定できます。マッピングで確認した180°の向き補正を使います。
 
