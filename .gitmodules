@@ -1,0 +1,4 @@
+[submodule "ros2/toilet_robot_ros2"]
+	path = ros2/toilet_robot_ros2
+	url = https://github.com/emperorMiffy/toilet_robot_ros2.git
+	branch = develop

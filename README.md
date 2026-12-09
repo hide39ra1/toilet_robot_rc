@@ -1,5 +1,15 @@
 # Toilet Robot RC
 
+## ROS 2 マッピング
+
+マッピング担当者の [toilet_robot_ros2 の develop ブランチ](https://github.com/emperorMiffy/toilet_robot_ros2/tree/develop) を、`ros2/toilet_robot_ros2` にサブモジュールとして登録しています。
+
+```bash
+git submodule update --init -- ros2/toilet_robot_ros2
+```
+
+JetsonのROS 2 JazzyでLiDARのスキャンから地図を作ります。地図作成中の機体は手押しまたはラジコンで動かします。[起動と地図保存の手順](https://github.com/emperorMiffy/toilet_robot_ros2/blob/345bdae56e2be6a080c18330eead0408ee4d2e50/README.md)
+
 ## 操作と配線
 
 DS-600はミキシングOFFにします。液晶に①も②も表示されない状態です。
