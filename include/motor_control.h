@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <optional>
 #include "rc_control.h"
 
 namespace rover {
@@ -72,15 +73,20 @@ public:
     output_ = 0.0f;
   }
 
-  float update(float target, float cap, float dt, std::uint64_t nowUs, float rampPerSec = RAMP_PER_SEC)
+  float update(float target, float cap, float dt, std::uint64_t nowUs,
+               std::optional<float> rampPerSec = RAMP_PER_SEC)
   {
     const int targetSign = sign(target);
     const bool reversing = targetSign != 0 && previousSign_ != 0 && targetSign != previousSign_;
     if (reversing && (output_ != 0.0f || nowUs - zeroSince_ < REVERSAL_ZERO_US)) target = 0.0f;
 
-    const float maxChange = (reversing && output_ != 0.0f ? RAMP_PER_SEC : rampPerSec) * dt;
-    const float delta = std::clamp(target - output_, -maxChange, maxChange);
-    const float next = std::clamp(output_ + delta, -cap, cap);
+    float next = target;
+    if (rampPerSec) {
+      const float rate = reversing && output_ != 0.0f ? RAMP_PER_SEC : *rampPerSec;
+      const float maxChange = rate * dt;
+      next = output_ + std::clamp(target - output_, -maxChange, maxChange);
+    }
+    next = std::clamp(next, -cap, cap);
     if (next == 0.0f) {
       stop(nowUs);
     } else {

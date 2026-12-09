@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <cstdio>
 #include <esp_task_wdt.h>
+#include <optional>
 
 #include "jetson_drive.h"
 
@@ -167,7 +168,7 @@ bool anyMotorOutput()
 }
 
 void applyWheelTargets(const WheelValues &targets, float cap, float dt, std::uint64_t nowUs,
-                       float rampPerSec = RAMP_PER_SEC)
+                       std::optional<float> rampPerSec)
 {
   for (std::size_t index = 0; index < motorOutputs.size(); ++index) {
     if (!writeMotor(index, ramps[index].update(targets[index], cap, dt, nowUs, rampPerSec))) return;
@@ -177,7 +178,7 @@ void applyWheelTargets(const WheelValues &targets, float cap, float dt, std::uin
 void moveRover(const Motion &motion, bool speedHigh, float dt, std::uint64_t nowUs)
 {
   const auto &speed = speedHigh ? NORMAL_SPEED : LOW_SPEED;
-  applyWheelTargets(wheelTargets(wheelMix, motion, speed), speedLimit(speed), dt, nowUs);
+  applyWheelTargets(wheelTargets(wheelMix, motion, speed), speedLimit(speed), dt, nowUs, std::nullopt);
 }
 
 bool serviceJetson(JetsonDrive &drive, bool permitted, std::uint64_t nowUs)
