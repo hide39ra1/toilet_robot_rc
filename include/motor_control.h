@@ -62,21 +62,27 @@ inline SpeedPreset manualSpeedForMotion(SpeedPreset speed, const Motion &motion,
 }
 
 inline WheelValues wheelTargets(const WheelMix &mix, const Motion &motion, const SpeedPreset &speed,
-                                bool normalizeForward = false)
+                                bool normalizeTranslation = false)
 {
   WheelValues result{};
   const float cap = speedLimit(speed);
   float forwardProjection = 1.0f;
-  if (normalizeForward) {
+  float sidewaysProjection = 1.0f;
+  if (normalizeTranslation) {
     float peakForward = 0.0f;
-    for (const auto &axes : mix) peakForward = std::max(peakForward, std::abs(axes.vx));
+    float peakSideways = 0.0f;
+    for (const auto &axes : mix) {
+      peakForward = std::max(peakForward, std::abs(axes.vx));
+      peakSideways = std::max(peakSideways, std::abs(axes.vy));
+    }
     if (peakForward > 0.0f) forwardProjection = peakForward;
+    if (peakSideways > 0.0f) sidewaysProjection = peakSideways;
   }
   float peak = cap;
   for (std::size_t wheel = 0; wheel < result.size(); ++wheel) {
     const auto &axes = mix[wheel];
     result[wheel] = (axes.vx / forwardProjection) * motion.vx * speed.forward +
-                    axes.vy * motion.vy * speed.sideways +
+                    (axes.vy / sidewaysProjection) * motion.vy * speed.sideways +
                     axes.wz * motion.wz * speed.rotation;
     peak = std::max(peak, std::abs(result[wheel]));
   }
