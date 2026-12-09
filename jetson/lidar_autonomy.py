@@ -17,9 +17,12 @@ from pathlib import Path
 
 
 SDK = Path.home() / "slamtec-rplidar-sdk/output/Linux/Release/ultra_simple"
-POINT = re.compile(r"\s*(S\s+)?theta:\s*([\d.]+)\s+Dist:\s*([\d.]+)\s+Q:\s*(\d+)\s*")
+POINT = re.compile(r"\s*(S\s+)?theta:\s*(\d+(?:\.\d+)?)\s+Dist:\s*(\d+(?:\.\d+)?)\s+Q:\s*(\d+)\s*")
 STOP_DISTANCE_M = 0.65
 HALF_CORRIDOR_M = 0.35
+FORWARD_SECTOR_EDGES = (-25, -15, -5, 5, 15, 25)
+MIN_FORWARD_ROWS_PER_SECTOR = 2
+LIDAR_IDLE_TIMEOUT_S = 5.0
 MIN_WALL_POINTS = 8
 WALL_TOLERANCE_M = 0.10
 MAX_WALL_SLOPE = math.tan(math.radians(25))
@@ -99,9 +102,26 @@ class DrivePort:
         self.send(f"AUTO DRIVE {round(1000 * lateral)} {round(1000 * turn)}\n".encode("ascii"))
 
 
-def complete_scans(lines, front_deg):
+def drive_scan_lines(pipe):
+    """Read SDK output with an idle limit during an untimed drive."""
+    pending = b""
+    fd = pipe.fileno()
+    while select.select([fd], [], [], LIDAR_IDLE_TIMEOUT_S)[0]:
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            return
+        *lines, pending = (pending + chunk).split(b"\n")
+        if len(pending) > 4096:
+            raise OSError("LiDAR output contains an oversized line")
+        for line in lines:
+            yield line.decode("ascii", errors="replace")
+    raise TimeoutError("LiDAR stopped sending scan data")
+
+
+def complete_scans(lines, front_deg, *, include_coverage=False):
     """Yield scans between consecutive sync markers in forward/right coordinates."""
     points = None
+    forward_angles = set()
     for line in lines:
         match = POINT.fullmatch(line)
         if match is None:
@@ -109,11 +129,27 @@ def complete_scans(lines, front_deg):
         sync, angle_deg, distance_mm, quality = match.groups()
         if sync:
             if points is not None:
-                yield points
+                if include_coverage:
+                    covered = all(
+                        sum(left <= angle < right for angle in forward_angles) >= MIN_FORWARD_ROWS_PER_SECTOR
+                        for left, right in zip(FORWARD_SECTOR_EDGES, FORWARD_SECTOR_EDGES[1:])
+                    )
+                    yield points, covered
+                else:
+                    yield points
             points = []
+            forward_angles.clear()
+        if points is None:
+            continue
+        heading = (float(angle_deg) - front_deg + 180) % 360 - 180
         distance = float(distance_mm) / 1000
-        if points is not None and distance > 0 and int(quality) > 0:
-            angle = math.radians(float(angle_deg) - front_deg)
+        has_return = distance > 0 and int(quality) > 0
+        in_front = FORWARD_SECTOR_EDGES[0] <= heading < FORWARD_SECTOR_EDGES[-1]
+        if include_coverage and in_front and (has_return or distance == 0):
+            # The SDK can interpolate headings of rows with no valid distance.
+            forward_angles.add(heading)
+        if has_return:
+            angle = math.radians(heading)
             points.append((distance * math.cos(angle), distance * math.sin(angle)))
 
 
@@ -174,14 +210,14 @@ def wall_position(points, side):
     return distance, math.atan(slope)
 
 
-def plan(points, side, reference, stop_distance=STOP_DISTANCE_M):
+def plan(points, side, reference, stop_distance=STOP_DISTANCE_M, *, forward_covered=None):
     """Return a state, normalized motion (forward/right/right turn), and reference."""
     if any(0 < x <= stop_distance and abs(y) <= HALF_CORRIDOR_M for x, y in points):
         return "STOP obstacle", STOP, reference
 
-    # A missing return cannot establish that the path ahead is clear.
-    front_returns = sum(x > 0 and abs(y) < 0.47 * x for x, y in points)
-    if front_returns < 10:
+    if forward_covered is None:
+        forward_covered = sum(x > 0 and abs(y) < 0.47 * x for x, y in points) >= 10
+    if not forward_covered:
         return "STOP insufficient forward scan", STOP, reference
 
     wall = wall_position(points, side)
@@ -206,7 +242,7 @@ def main():
     parser.add_argument("--wall-side", choices=("left", "right"), default="left")
     parser.add_argument("--front-deg", type=float, default=0.0, help="LiDAR angle of vehicle forward")
     parser.add_argument("--port", default="/dev/ttyUSB0")
-    parser.add_argument("--drive-port", help="ESP32 serial port, for an explicitly started drive test")
+    parser.add_argument("--drive-port", help="ESP32 serial port, drives until a stop condition")
     parser.add_argument("--stop-distance-m", type=float, help="obstacle stop distance ahead of the LiDAR")
     args = parser.parse_args()
     if not math.isfinite(args.front_deg):
@@ -224,8 +260,9 @@ def main():
     seen_scan = False
     last_state = None
     last_report = 0.0
-    command = ["timeout", "-s", "INT", "-k", "5s", "15s", "stdbuf", "-oL",
-               str(SDK), "--channel", "--serial", args.port, "115200"]
+    command = ["stdbuf", "-oL", str(SDK), "--channel", "--serial", args.port, "115200"]
+    if not args.drive_port:
+        command = ["timeout", "-s", "INT", "-k", "5s", "15s", *command]
     show("STOP waiting for scan", STOP)
     try:
         with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, encoding="ascii",
@@ -234,9 +271,12 @@ def main():
             try:
                 with ExitStack() as stack:
                     drive = stack.enter_context(DrivePort(args.drive_port)) if args.drive_port else None
-                    for points in complete_scans(lidar.stdout, args.front_deg):
+                    lines = drive_scan_lines(lidar.stdout) if drive is not None else lidar.stdout
+                    for points, forward_covered in complete_scans(lines, args.front_deg, include_coverage=True):
                         seen_scan = True
-                        state, motion, reference = plan(points, side, reference, stop_distance)
+                        state, motion, reference = plan(
+                            points, side, reference, stop_distance, forward_covered=forward_covered
+                        )
                         if drive is not None:
                             if state != "FOLLOW":
                                 stack.close()
@@ -257,14 +297,22 @@ def main():
             finally:
                 if not read_to_end and lidar.poll() is None:
                     lidar.send_signal(signal.SIGINT)
-                lidar.communicate()
+                try:
+                    lidar.communicate(timeout=6)
+                except subprocess.TimeoutExpired:
+                    lidar.kill()
+                    lidar.communicate()
             status = lidar.returncode
+    except TimeoutError as error:
+        show("STOP scan unavailable", STOP)
+        print(error, file=sys.stderr)
+        return 1
     except OSError as error:
         show("STOP serial or scan error", STOP)
         print(error, file=sys.stderr)
         return 1
 
-    if not seen_scan or status not in (0, 124, 130, -signal.SIGINT):
+    if args.drive_port or not seen_scan or status not in (0, 124, 130, -signal.SIGINT):
         show("STOP scan unavailable", STOP)
         return 1
     show("STOP test complete", STOP)
