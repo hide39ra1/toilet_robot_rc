@@ -8,6 +8,14 @@
 git submodule update --init -- ros2/toilet_robot_ros2
 ```
 
+Jetsonでマッピング用パッケージをビルドしたあと、このリポジトリのルートから起動します。
+
+```bash
+bash ros2/start_mapping.sh
+```
+
+この機体の取り付け値は6項目とも0に固定しています。LiDARのポートを変更するときは、起動コマンドの末尾にデバイスパスを指定できます。
+
 JetsonのROS 2 JazzyでLiDARのスキャンから地図を作ります。地図作成中の機体は手押しまたはラジコンで動かします。[起動と地図保存の手順](https://github.com/emperorMiffy/toilet_robot_ros2/blob/345bdae56e2be6a080c18330eead0408ee4d2e50/README.md)
 
 ## 操作と配線
