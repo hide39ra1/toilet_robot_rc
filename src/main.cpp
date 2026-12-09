@@ -178,7 +178,8 @@ void applyWheelTargets(const WheelValues &targets, float cap, float dt, std::uin
 void moveRover(const Motion &motion, bool speedHigh, float dt, std::uint64_t nowUs)
 {
   const auto &speed = speedHigh ? NORMAL_SPEED : LOW_SPEED;
-  applyWheelTargets(wheelTargets(wheelMix, motion, speed), speedLimit(speed), dt, nowUs, std::nullopt);
+  applyWheelTargets(wheelTargets(wheelMix, motion, speed, speedHigh), speedLimit(speed),
+                    dt, nowUs, std::nullopt);
 }
 
 bool serviceJetson(JetsonDrive &drive, bool permitted, std::uint64_t nowUs)
