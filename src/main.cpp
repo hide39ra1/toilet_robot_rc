@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <cstdio>
 #include <esp_task_wdt.h>
+#include <string_view>
 
 #include "motor_control.h"
 
@@ -174,6 +175,40 @@ void moveRover(const Motion &motion, bool speedHigh, float dt, std::uint64_t now
   for (std::size_t index = 0; index < motorOutputs.size(); ++index) {
     if (!writeMotor(index, ramps[index].update(targets[index], cap, dt, nowUs))) return;
   }
+}
+
+bool serviceUsbPing()
+{
+  // The leading newline also separates the reply from a truncated status log.
+  static constexpr char reply[] = "\nPONG\n";
+  static constexpr std::size_t replyLength = sizeof(reply) - 1;
+  static std::size_t replyOffset = replyLength;
+  static std::array<char, 5> line{};  // PING plus an optional CR.
+  static std::size_t length = 0;
+
+  for (int count = 0; count < 64 && replyOffset == replyLength && Serial.available() > 0; ++count) {
+    const int byte = Serial.read();
+    if (byte < 0) break;
+    if (byte == '\n') {
+      if (length <= line.size()) {
+        const std::string_view command(line.data(), length);
+        if (command == "PING" || command == "PING\r") replyOffset = 0;
+      }
+      length = 0;
+    } else if (length < line.size()) {
+      line[length++] = static_cast<char>(byte);
+    } else {
+      // Reject the entire overlong line until its next newline.
+      length = line.size() + 1;
+    }
+  }
+
+  const auto remaining = replyLength - replyOffset;
+  if (remaining && Serial.availableForWrite() >= static_cast<int>(remaining)) {
+    replyOffset += Serial.write(reinterpret_cast<const std::uint8_t *>(reply + replyOffset), remaining);
+  }
+  // Keep diagnostics from interleaving with a partially written reply.
+  return replyOffset > 0 && replyOffset < replyLength;
 }
 
 void wheelTest(bool allowed, std::uint64_t nowUs)
@@ -375,9 +410,12 @@ void loop()
       stopAll(sample.nowUs);
     }
   }
+  bool replyInProgress = false;
+  if constexpr (!wheelTestMode) replyInProgress = serviceUsbPing();
   const auto reportedGate = checkOutputGate(sample, loopOk);
   const std::uint32_t nowMs = millis();
-  if (state != previousState || reportedGate != previousGate || nowMs - previousLogMs >= DEBUG_INTERVAL_MS) {
+  if (!replyInProgress &&
+      (state != previousState || reportedGate != previousGate || nowMs - previousLogMs >= DEBUG_INTERVAL_MS)) {
     previousState = state;
     previousGate = reportedGate;
     previousLogMs = nowMs;
