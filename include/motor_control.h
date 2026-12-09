@@ -49,6 +49,18 @@ inline float speedLimit(const SpeedPreset &speed)
   return std::max({speed.forward, speed.sideways, speed.rotation});
 }
 
+inline SpeedPreset manualSpeedForMotion(SpeedPreset speed, const Motion &motion, bool speedHigh)
+{
+  if (motion.wz != 0.0f) {
+    speed.rotation = speedHigh ? HIGH_ROTATION_PWM : LOW_ROTATION_PWM;
+    if (motion.vx == 0.0f && motion.vy == 0.0f) {
+      // 純粋な旋回では、前後・横移動の上限を混ぜない。
+      return {0.0f, 0.0f, speed.rotation};
+    }
+  }
+  return speed;
+}
+
 inline WheelValues wheelTargets(const WheelMix &mix, const Motion &motion, const SpeedPreset &speed,
                                 bool normalizeForward = false)
 {
