@@ -1,15 +1,19 @@
 import base64
+from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 from types import SimpleNamespace
 import unittest
 
 import yaml
 
-from map_store import FREE, WALL, UNKNOWN, MapStore, read_pgm
+from drive import DriveControls
+from edit_map import MapEditor
+from map_store import FREE, WALL, UNKNOWN, MapStore, lock_map, read_pgm
 from nav_config import parameters
 from protocol import drive_command
-from server import Application
+from server import make_server
 
 
 class PrototypeTest(unittest.TestCase):
@@ -25,7 +29,7 @@ class PrototypeTest(unittest.TestCase):
                                                "origin": [1, 2, .5], "negate": 0,
                                                "free_thresh": .196, "occupied_thresh": .65}), encoding="utf-8")
         self.store = MapStore(self.source, self.root / "edits")
-        self.app = Application(self.store)
+        self.editor = MapEditor(self.store)
         self.store.save_goal("station", 2, 4, 0)
         self.store.save_goal("a", 7, 4, .2)
         self.store.save_goal("b", 7, 6, -.2)
@@ -39,9 +43,9 @@ class PrototypeTest(unittest.TestCase):
         cells = bytearray(self.store.cells)
         cells[45] = WALL
         cells[46] = UNKNOWN
-        self.app.change("/api/map", {"revision": self.store.revision,
+        self.editor.change("/api/map", {"revision": self.store.revision,
                                      "cells": base64.b64encode(cells).decode()})
-        reloaded = MapStore(self.source, self.root / "edits")
+        reloaded = MapStore.open_saved(self.store.map_path)
         self.assertEqual(reloaded.cells[44:47], bytes([FREE, WALL, UNKNOWN]))
         self.assertEqual(reloaded.goals, self.store.goals)
         self.assertEqual((self.source.read_bytes(), self.image.read_bytes()), (initial_yaml, initial_image))
@@ -54,12 +58,13 @@ class PrototypeTest(unittest.TestCase):
         cells = bytearray(self.store.cells)
         cells[44] = WALL
         self.store.save_map(cells)
-        self.app.change("/api/go", {"name": "a"})
-        route = self.app.status()["path"]
+        driver = DriveControls(MapStore.open_saved(self.store.map_path))
+        driver.change("/api/go", {"name": "a"})
+        route = driver.status()["path"]
         self.assertTrue(route[0]["row"] == 4.5 and route[-1]["column"] == 7.5)
         self.assertNotIn({"column": 4.5, "row": 4.5}, route)
-        self.app.change("/api/stop", {})
-        self.assertEqual(self.app.status()["path"], [])
+        driver.change("/api/stop", {})
+        self.assertEqual(driver.status()["path"], [])
 
     def test_saved_pose_round_trips_the_map_origin_rotation(self):
         result = self.store.cell_pose(*self.store.pose("a"))
@@ -73,26 +78,53 @@ class PrototypeTest(unittest.TestCase):
         old = self.store.revision
         self.store.save_map(cells)
         with self.assertRaises(ValueError):
-            self.app.change("/api/go", {"name": "a"})
+            DriveControls(MapStore.open_saved(self.store.map_path)).change("/api/go", {"name": "a"})
         with self.assertRaises(ValueError):
-            self.app.change("/api/map", {"revision": old, "cells": base64.b64encode(cells).decode()})
+            self.editor.change("/api/map", {"revision": old, "cells": base64.b64encode(cells).decode()})
 
-    def test_live_refuses_new_goal_until_nav_loads_the_edited_map(self):
-        class Bridge:
-            def snapshot(self):
-                return {"busy": False, "path": [], "robot": None}
-
-            def submit(self, *_):
-                raise AssertionError("A goal would have used the stale map")
-
-        self.app.live = Bridge()
+    def test_live_map_lock_blocks_edits_until_release(self):
         cells = bytearray(self.store.cells)
         cells[44] = WALL
-        self.app.change("/api/map", {"revision": self.store.revision,
-                                     "cells": base64.b64encode(cells).decode()})
-        self.assertTrue(self.app.status()["map_pending"])
+        edit = {"revision": self.store.revision, "cells": base64.b64encode(cells).decode()}
+        with lock_map(self.store.map_path):
+            with self.assertRaisesRegex(ValueError, "地図を使用中"):
+                self.editor.change("/api/map", edit)
+            self.assertEqual(MapStore.open_saved(self.store.map_path).cells[44], FREE)
+        self.editor.change("/api/map", edit)
+        self.assertEqual(MapStore.open_saved(self.store.map_path).cells[44], WALL)
+
+    def test_drive_only_loads_the_edited_map(self):
+        with self.assertRaisesRegex(ValueError, "地図編集用"):
+            MapStore.open_saved(self.source)
+        driver_map = MapStore.open_saved(self.store.map_path)
         with self.assertRaises(ValueError):
-            self.app.change("/api/go", {"name": "b"})
+            driver_map.save_map(driver_map.cells)
+
+    def test_http_controls_are_separate(self):
+        driver = DriveControls(MapStore.open_saved(self.store.map_path))
+        for page, app, status, forbidden, page_label, absent_id in (
+                ("editor", self.editor, None, "/api/go", "地図編集", 'id="stop"'),
+                ("drive", driver, driver.status, "/api/map", "地点指定走行", 'id="save-map"')):
+            with self.subTest(page=page), make_server(app, 0, page, status) as server:
+                thread = Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                client = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                try:
+                    client.request("GET", "/")
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    html = response.read().decode()
+                    self.assertIn(page_label, html)
+                    self.assertNotIn(absent_id, html)
+                    client.request("POST", forbidden, "{}", {
+                        "Content-Type": "application/json",
+                        "Origin": f"http://127.0.0.1:{server.server_port}",
+                    })
+                    self.assertEqual(client.getresponse().status, 404)
+                finally:
+                    client.close()
+                    server.shutdown()
+                    thread.join()
 
     def test_navigation_parameters_use_the_edited_map_and_stop_zone(self):
         args = SimpleNamespace(length=.60, width=.55, max_forward=.4, max_sideways=.3,

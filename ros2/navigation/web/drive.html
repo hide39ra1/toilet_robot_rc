@@ -3,13 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>地図と自動走行</title>
+  <title>地点指定走行</title>
   <link rel="stylesheet" href="/styles.css">
-  <script src="/app.js" defer></script>
+  <script src="/map.js" defer></script>
+  <script src="/drive.js" defer></script>
 </head>
 <body>
   <header class="bar">
-    <div><h1>地図と自動走行</h1><p id="map-source"></p></div>
+    <div><h1>地点指定走行</h1><p id="map-source"></p></div>
     <span id="mode" class="mode">読み込み中</span>
   </header>
   <main>
@@ -20,26 +21,12 @@
           <button id="zoom-out" aria-label="縮小">−</button><output id="zoom">100%</output><button id="zoom-in" aria-label="拡大">＋</button>
         </div>
       </div>
-      <div id="map-view" class="map-view"><canvas id="map" aria-label="地図の編集領域"></canvas></div>
+      <div id="map-view" class="map-view"><canvas id="map" aria-label="保存済みの走行地図"></canvas></div>
       <div class="legend" aria-label="凡例">
         <span><i class="sample free"></i>通行可</span>
         <span><i class="sample wall"></i>壁・物体</span>
         <span><i class="sample unknown"></i>未確認</span>
         <span><i class="sample route"></i>経路</span>
-      </div>
-      <div class="map-tools">
-        <div class="paint" aria-label="地図を編集">
-          <button data-ink="1" aria-pressed="false">壁を描く</button>
-          <button data-ink="0" aria-pressed="false">通行可にする</button>
-          <button data-ink="2" aria-pressed="false">未確認にする</button>
-        </div>
-        <label class="brush">ブラシ幅 <input id="brush" type="range" min="1" max="15" step="2" value="3">
-          <output id="brush-value">3セル</output>
-        </label>
-        <div class="map-actions">
-          <button id="undo" disabled>元に戻す</button>
-          <button id="save-map" class="primary" disabled>編集した地図を保存</button>
-        </div>
       </div>
     </section>
     <aside>
@@ -54,13 +41,6 @@
         </div>
         <button id="stop" class="stop">停止</button>
         <button id="initial" class="initial" disabled>ステーションに置いた機体の位置を設定</button>
-      </section>
-      <section class="panel">
-        <h2>地点を登録</h2>
-        <label for="station">地点</label>
-        <select id="station"><option value="station">ステーション</option><option value="a">地点A</option><option value="b">地点B</option></select>
-        <button id="place">地図上で位置と向きを指定</button>
-        <p id="placement" role="status"></p>
       </section>
       <p id="feedback" class="feedback" role="status"></p>
     </aside>
