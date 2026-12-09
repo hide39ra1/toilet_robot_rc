@@ -184,6 +184,9 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(config["controller_server"]["ros__parameters"]["FollowPath"]["min_vel_x"], 0.0)
         self.assertFalse(config["planner_server"]["ros__parameters"]["GridBased"]["allow_unknown"])
         self.assertEqual(config["collision_monitor"]["ros__parameters"]["scan"]["topic"], "/scan")
+        tree = Path(config["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"])
+        self.assertEqual(tree, Path(__file__).resolve().parents[1] / "navigate.xml")
+        self.assertTrue(tree.is_file())
 
     def test_serial_command_axes_limits_and_stop(self):
         limits = (0.4, 0.3, 0.5)

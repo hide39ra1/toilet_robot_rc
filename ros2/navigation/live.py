@@ -24,6 +24,7 @@ from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from sensor_msgs.msg import LaserScan
+from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from nav_config import parameters
@@ -107,6 +108,8 @@ class LiveNavigation:
         self.command = self.position = self.confident = None
         self.path = []
         self.scan_time = self.odom_time = self.command_time = self.browser_time = 0.0
+        self.nav_checked = self.nav_requested = float("-inf")
+        self.nav_state_request = None
         self.blocked = self.ready = self.faulted = False
         self.board = self.stack = self.executor = self.thread = self.node = self.temporary = None
         self.initialized = False
@@ -128,6 +131,7 @@ class LiveNavigation:
             self.initialized = True
             self.node = rclpy.create_node("toilet_navigation_operator")
             self.client = ActionClient(self.node, NavigateToPose, "/navigate_to_pose")
+            self.nav_state = self.node.create_client(Trigger, "/lifecycle_manager/is_active")
             self.initial_pose_pub = self.node.create_publisher(PoseWithCovarianceStamped, "/initialpose", 10)
             self.tf = Buffer()
             self.tf_listener = TransformListener(self.tf, self.node)
@@ -253,7 +257,6 @@ class LiveNavigation:
         message = NavigateToPose.Goal()
         message.pose.header.frame_id, message.pose.header.stamp = "map", self.node.get_clock().now().to_msg()
         self.set_pose(message.pose.pose, pose)
-        message.behavior_tree = str(HERE / "navigate.xml")
         self.client.send_goal_async(message).add_done_callback(lambda future: self.accepted(goal, future))
 
     def accepted(self, goal, future):
@@ -267,7 +270,7 @@ class LiveNavigation:
                     self.retiring.discard(goal)
                 return
             if not handle or not handle.accepted:
-                self.finish("停止", "Nav2が地点を受け付けませんでした")
+                self.finish("停止", "Nav2が地点を受け付けませんでした。navigation.logを確認してください")
                 return
             goal.handle = handle
             handle.get_result_async().add_done_callback(lambda result: self.result(goal, result))
@@ -322,6 +325,21 @@ class LiveNavigation:
                 self.faulted = True
                 self.finish("停止", f"ナビゲーションを再起動してください: {error}")
 
+    def navigation_active(self, now):
+        request = self.nav_state_request
+        if request is not None and request.done():
+            status = request.result()
+            self.nav_state_request = None
+            self.nav_checked = now if status and status.success else float("-inf")
+        elif request is not None and now - self.nav_requested > 1.5:
+            self.nav_state.remove_pending_request(request)
+            self.nav_state_request = None
+        if (self.nav_state_request is None and now - self.nav_requested >= 0.5
+                and self.nav_state.service_is_ready()):
+            self.nav_requested = now
+            self.nav_state_request = self.nav_state.call_async(Trigger.Request())
+        return now - self.nav_checked <= 1.5 and self.client.server_is_ready()
+
     def step(self, now):
         if self.faulted:
             return
@@ -330,8 +348,9 @@ class LiveNavigation:
         self.board.poll(now)
         self.update_position()
         sensors = now - self.scan_time < 0.45 and now - self.odom_time < 0.65
+        nav_active = self.navigation_active(now)
         self.ready = (self.initial_sent is not None and self.confident and self.position is not None
-                      and sensors and not self.blocked and self.client.server_is_ready())
+                      and sensors and not self.blocked and nav_active)
         if self.pending:
             request, self.pending = self.pending, None
             action, name, pose = request
@@ -346,11 +365,15 @@ class LiveNavigation:
         if not self.goal:
             if self.ready and self.state in ("起動中", "位置確認中"):
                 self.state, self.detail = "待機中", ""
+            elif not nav_active and self.state in ("起動中", "位置確認中", "待機中"):
+                self.state, self.detail = "起動中", "Nav2の起動完了を待っています。続く場合は navigation.log を確認してください"
             return
         if now - self.browser_time > 2.0:
             self.finish("停止", "ブラウザとの通信が途切れました")
         elif not self.ready:
             reason = "走行方向に障害物があります" if self.blocked else "自己位置またはLiDARの更新が途切れました"
+            if not nav_active:
+                reason = "Nav2が停止しました。navigation.logを確認してください"
             self.finish("停止", reason)
         elif self.command is None:
             if now - self.goal.sent > 8.0:

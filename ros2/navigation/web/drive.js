@@ -29,7 +29,7 @@ $("stop").addEventListener("click", () => operation(() => api("/api/stop", {}), 
 for (const button of destinationButtons) {
   button.addEventListener("click", () => {
     const name = button.dataset.go;
-    operation(() => api("/api/go", {name}), names[name] + "を指定しました");
+    operation(() => api("/api/go", {name}), names[name] + "への走行を要求しました");
   });
 }
 

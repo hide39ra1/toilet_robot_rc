@@ -1,6 +1,7 @@
 """Configuration for the Jazzy navigation nodes used by the prototype."""
 
 import math
+from pathlib import Path
 
 
 def parameters(args, map_path):
@@ -72,6 +73,7 @@ def parameters(args, map_path):
         "local_costmap": {"local_costmap": costmap("odom", True)},
         "bt_navigator": {"ros__parameters": {
             "global_frame": "map", "robot_base_frame": "base_link", "odom_topic": "/odom_rf2o",
+            "default_nav_to_pose_bt_xml": str(Path(__file__).with_name("navigate.xml").resolve()),
             "transform_tolerance": 0.4, "navigators": ["navigate_to_pose"],
             "navigate_to_pose": {"plugin": "nav2_bt_navigator::NavigateToPoseNavigator"},
         }},
