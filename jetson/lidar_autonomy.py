@@ -3,12 +3,15 @@
 
 import argparse
 import math
+import os
 import re
+import select
 import signal
 import statistics
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from itertools import product
 from pathlib import Path
 
@@ -21,6 +24,79 @@ MIN_WALL_POINTS = 8
 WALL_TOLERANCE_M = 0.10
 MAX_WALL_SLOPE = math.tan(math.radians(25))
 STOP = (0.0, 0.0, 0.0)
+
+
+class DrivePort:
+    """Exchange short motion commands with the ESP32 UART over USB."""
+
+    def __init__(self, port):
+        self.port = port
+        self.fd = None
+        self.pending = b""
+        self.arm_attempted = False
+
+    def __enter__(self):
+        import termios
+
+        fd = os.open(self.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            settings = termios.tcgetattr(fd)
+            settings[:6] = [0, 0, termios.CLOCAL | termios.CREAD | termios.CS8, 0,
+                            termios.B115200, termios.B115200]
+            settings[6][termios.VMIN] = 1
+            settings[6][termios.VTIME] = 0
+            termios.tcsetattr(fd, termios.TCSANOW, settings)
+            termios.tcflush(fd, termios.TCIFLUSH)
+        except termios.error as error:
+            os.close(fd)
+            raise OSError(f"could not configure {self.port}: {error}") from error
+        except BaseException:
+            os.close(fd)
+            raise
+        self.fd = fd
+        return self
+
+    def __exit__(self, *_):
+        try:
+            if self.arm_attempted:
+                # Invalidate any unfinished command before sending an explicit stop.
+                self.send(b"!\nAUTO STOP\n")
+        except OSError as error:
+            print(f"ESP32 stop message failed: {error}", file=sys.stderr)
+        finally:
+            os.close(self.fd)
+
+    def send(self, command):
+        if os.write(self.fd, command) != len(command):
+            raise OSError("short write to ESP32")
+
+    def replies(self, wait=0):
+        if not select.select([self.fd], [], [], wait)[0]:
+            return []
+        chunk = os.read(self.fd, 4096)
+        if not chunk:
+            raise OSError("ESP32 serial port disconnected")
+        *lines, self.pending = (self.pending + chunk).split(b"\n")
+        self.pending = self.pending[-128:]
+        return [line.rstrip(b"\r") for line in lines]
+
+    def arm(self):
+        self.arm_attempted = True
+        self.send(b"\nAUTO ARM\n")
+        deadline = time.monotonic() + 0.2
+        while (remaining := deadline - time.monotonic()) > 0:
+            replies = self.replies(remaining)
+            if b"AUTO DENIED" in replies or b"AUTO STOPPED" in replies:
+                raise OSError("ESP32 denied autonomous drive. Check RC neutral and GATE=READY.")
+            if b"AUTO ARMED" in replies:
+                print("ESP32 AUTO ARMED", flush=True)
+                return
+        raise OSError("ESP32 did not acknowledge AUTO ARM")
+
+    def drive(self, lateral, turn):
+        if b"AUTO STOPPED" in self.replies():
+            raise OSError("ESP32 stopped autonomous drive")
+        self.send(f"AUTO DRIVE {round(1000 * lateral)} {round(1000 * turn)}\n".encode("ascii"))
 
 
 def complete_scans(lines, front_deg):
@@ -98,9 +174,9 @@ def wall_position(points, side):
     return distance, math.atan(slope)
 
 
-def plan(points, side, reference):
+def plan(points, side, reference, stop_distance=STOP_DISTANCE_M):
     """Return a state, normalized motion (forward/right/right turn), and reference."""
-    if any(0 < x <= STOP_DISTANCE_M and abs(y) <= HALF_CORRIDOR_M for x, y in points):
+    if any(0 < x <= stop_distance and abs(y) <= HALF_CORRIDOR_M for x, y in points):
         return "STOP obstacle", STOP, reference
 
     # A missing return cannot establish that the path ahead is clear.
@@ -130,9 +206,18 @@ def main():
     parser.add_argument("--wall-side", choices=("left", "right"), default="left")
     parser.add_argument("--front-deg", type=float, default=0.0, help="LiDAR angle of vehicle forward")
     parser.add_argument("--port", default="/dev/ttyUSB0")
+    parser.add_argument("--drive-port", help="ESP32 serial port, for an explicitly started drive test")
+    parser.add_argument("--stop-distance-m", type=float, help="obstacle stop distance ahead of the LiDAR")
     args = parser.parse_args()
     if not math.isfinite(args.front_deg):
         parser.error("--front-deg must be a finite angle")
+    if args.drive_port and args.stop_distance_m is None:
+        parser.error("--drive-port requires --stop-distance-m")
+    stop_distance = STOP_DISTANCE_M if args.stop_distance_m is None else args.stop_distance_m
+    if not math.isfinite(stop_distance) or stop_distance <= 0:
+        parser.error("--stop-distance-m must be positive and finite")
+    if args.drive_port and Path(args.drive_port).resolve() == Path(args.port).resolve():
+        parser.error("--drive-port and --port must name different devices")
 
     side = -1 if args.wall_side == "left" else 1
     reference = None
@@ -143,21 +228,39 @@ def main():
                str(SDK), "--channel", "--serial", args.port, "115200"]
     show("STOP waiting for scan", STOP)
     try:
-        with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, encoding="ascii", errors="replace") as lidar:
+        with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, encoding="ascii",
+                              errors="replace", start_new_session=True) as lidar:
+            read_to_end = False
             try:
-                for points in complete_scans(lidar.stdout, args.front_deg):
-                    seen_scan = True
-                    state, motion, reference = plan(points, side, reference)
-                    now = time.monotonic()
-                    if state != last_state or now - last_report >= 0.5:
-                        show(state, motion)
-                        last_state, last_report = state, now
+                with ExitStack() as stack:
+                    drive = stack.enter_context(DrivePort(args.drive_port)) if args.drive_port else None
+                    for points in complete_scans(lidar.stdout, args.front_deg):
+                        seen_scan = True
+                        state, motion, reference = plan(points, side, reference, stop_distance)
+                        if drive is not None:
+                            if state != "FOLLOW":
+                                stack.close()
+                                show(state, motion)
+                                return 0
+                            if not drive.arm_attempted:
+                                drive.arm()
+                            drive.drive(motion[1], motion[2])
+                            motion = (1.0, motion[1], motion[2])
+                        now = time.monotonic()
+                        if state != last_state or now - last_report >= 0.5:
+                            show(state, motion)
+                            last_state, last_report = state, now
+                    read_to_end = True
             except KeyboardInterrupt:
-                lidar.send_signal(signal.SIGINT)
+                show("STOP interrupted", STOP)
+                return 130
+            finally:
+                if not read_to_end and lidar.poll() is None:
+                    lidar.send_signal(signal.SIGINT)
                 lidar.communicate()
-            status = lidar.wait()
+            status = lidar.returncode
     except OSError as error:
-        show("STOP scan could not start", STOP)
+        show("STOP serial or scan error", STOP)
         print(error, file=sys.stderr)
         return 1
 

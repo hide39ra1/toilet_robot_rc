@@ -1,9 +1,8 @@
 #include <Arduino.h>
 #include <cstdio>
 #include <esp_task_wdt.h>
-#include <string_view>
 
-#include "motor_control.h"
+#include "jetson_drive.h"
 
 namespace {
 
@@ -167,48 +166,42 @@ bool anyMotorOutput()
   return false;
 }
 
-void moveRover(const Motion &motion, bool speedHigh, float dt, std::uint64_t nowUs)
+void applyWheelTargets(const WheelValues &targets, float cap, float dt, std::uint64_t nowUs,
+                       float rampPerSec = RAMP_PER_SEC)
 {
-  const auto &speed = speedHigh ? NORMAL_SPEED : LOW_SPEED;
-  const auto targets = wheelTargets(wheelMix, motion, speed);
-  const auto cap = speedLimit(speed);
   for (std::size_t index = 0; index < motorOutputs.size(); ++index) {
-    if (!writeMotor(index, ramps[index].update(targets[index], cap, dt, nowUs))) return;
+    if (!writeMotor(index, ramps[index].update(targets[index], cap, dt, nowUs, rampPerSec))) return;
   }
 }
 
-bool serviceUsbPing()
+void moveRover(const Motion &motion, bool speedHigh, float dt, std::uint64_t nowUs)
 {
-  // The leading newline also separates the reply from a truncated status log.
-  static constexpr char reply[] = "\nPONG\n";
-  static constexpr std::size_t replyLength = sizeof(reply) - 1;
-  static std::size_t replyOffset = replyLength;
-  static std::array<char, 5> line{};  // PING plus an optional CR.
-  static std::size_t length = 0;
+  const auto &speed = speedHigh ? NORMAL_SPEED : LOW_SPEED;
+  applyWheelTargets(wheelTargets(wheelMix, motion, speed), speedLimit(speed), dt, nowUs);
+}
 
-  for (int count = 0; count < 64 && replyOffset == replyLength && Serial.available() > 0; ++count) {
+bool serviceJetson(JetsonDrive &drive, bool permitted, std::uint64_t nowUs)
+{
+  static std::string_view reply;
+  static bool partialReply = false;
+  drive.beginLoop(permitted, nowUs);
+  auto flushReply = [&] {
+    if (!reply.empty() && Serial.availableForWrite() >= static_cast<int>(reply.size())) {
+      const auto sent = Serial.write(reinterpret_cast<const std::uint8_t *>(reply.data()), reply.size());
+      reply.remove_prefix(sent);
+      partialReply = !reply.empty() && (partialReply || sent != 0);
+    }
+  };
+  flushReply();
+  for (int count = 0; count < 64 && Serial.available() > 0; ++count) {
     const int byte = Serial.read();
     if (byte < 0) break;
-    if (byte == '\n') {
-      if (length <= line.size()) {
-        const std::string_view command(line.data(), length);
-        if (command == "PING" || command == "PING\r") replyOffset = 0;
-      }
-      length = 0;
-    } else if (length < line.size()) {
-      line[length++] = static_cast<char>(byte);
-    } else {
-      // Reject the entire overlong line until its next newline.
-      length = line.size() + 1;
-    }
+    const auto response = drive.receive(static_cast<char>(byte), permitted, nowUs);
+    if (reply.empty()) reply = response;
   }
-
-  const auto remaining = replyLength - replyOffset;
-  if (remaining && Serial.availableForWrite() >= static_cast<int>(remaining)) {
-    replyOffset += Serial.write(reinterpret_cast<const std::uint8_t *>(reply + replyOffset), remaining);
-  }
-  // Keep diagnostics from interleaving with a partially written reply.
-  return replyOffset > 0 && replyOffset < replyLength;
+  if (drive.stopped() && reply.empty()) reply = "\nAUTO STOPPED\n";
+  flushReply();
+  return partialReply;
 }
 
 void wheelTest(bool allowed, std::uint64_t nowUs)
@@ -394,13 +387,25 @@ void loop()
   const auto state = permission.update(input, gate == OutputGate::Ready || gate == OutputGate::MonitorOnly);
   const bool allowed = state == RcState::Armed && gate == OutputGate::Ready;
 
-  if (!allowed) stopAll(sample.nowUs);
+  bool replyInProgress = false;
   if constexpr (wheelTestMode) {
+    if (!allowed) stopAll(sample.nowUs);
     wheelTest(allowed, sample.nowUs);
-  } else if constexpr (!monitorMode) {
-    if (allowed) {
+  } else {
+    static JetsonDrive drive;
+    const bool autonomousAllowed = state == RcState::Armed && gate == OutputGate::Ready &&
+                                   input.fault == InputFault::None && input.freshForArm && input.neutral();
+    replyInProgress = serviceJetson(drive, autonomousAllowed, sample.nowUs);
+    if constexpr (!monitorMode) {
       const float dt = std::min(static_cast<float>(intervalUs) * 1e-6f, 0.05f);
-      moveRover(motion, input.speedHigh, dt, sample.nowUs);
+      if (drive.driving()) {
+        applyWheelTargets(autoWheelTargets(wheelMix, drive.motion()), AUTO_PWM, dt,
+                          sample.nowUs, AUTO_RAMP_PER_SEC);
+      } else if (drive.stopped() || !allowed) {
+        stopAll(sample.nowUs);
+      } else {
+        moveRover(motion, input.speedHigh, dt, sample.nowUs);
+      }
     }
   }
 
@@ -410,8 +415,6 @@ void loop()
       stopAll(sample.nowUs);
     }
   }
-  bool replyInProgress = false;
-  if constexpr (!wheelTestMode) replyInProgress = serviceUsbPing();
   const auto reportedGate = checkOutputGate(sample, loopOk);
   const std::uint32_t nowMs = millis();
   if (!replyInProgress &&
