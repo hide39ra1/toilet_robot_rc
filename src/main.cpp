@@ -177,8 +177,8 @@ void applyWheelTargets(const WheelValues &targets, float cap, float dt, std::uin
 
 void moveRover(const Motion &motion, bool speedHigh, float dt, std::uint64_t nowUs)
 {
-  const auto speed = manualSpeedForMotion(speedHigh ? NORMAL_SPEED : LOW_SPEED, motion, speedHigh);
-  applyWheelTargets(wheelTargets(wheelMix, motion, speed, speedHigh), speedLimit(speed),
+  const auto speed = manualSpeedForMotion(NORMAL_SPEED, motion, speedHigh);
+  applyWheelTargets(wheelTargets(wheelMix, motion, speed, true), speedLimit(speed),
                     dt, nowUs, std::nullopt);
 }
 
@@ -321,7 +321,7 @@ void logStatus(const InputSnapshot &sample, const RcInput &input, const Motion &
   const auto &raw = sample.samples;
   const char *horizontal = waitingForCenter ? "CENTER_REQUIRED"
                            : input.rotationHeld ? "ROTATION" : "LATERAL";
-  const auto speed = manualSpeedForMotion(input.speedHigh ? NORMAL_SPEED : LOW_SPEED, motion, input.speedHigh);
+  const auto speed = manualSpeedForMotion(NORMAL_SPEED, motion, input.speedHigh);
   const float cap = wheelTestMode ? WHEEL_TEST_PWM : speedLimit(speed);
   const int count = std::snprintf(line, sizeof(line),
     "RC: %u %u %u %u %u %u | vx=%+.2f vy=%+.2f wz=%+.2f | SPEED=%s PWM_LIMIT=%.2f"

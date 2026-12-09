@@ -52,13 +52,13 @@ inline float speedLimit(const SpeedPreset &speed)
 inline SpeedPreset manualSpeedForMotion(SpeedPreset speed, const Motion &motion, bool speedHigh)
 {
   if (motion.wz != 0.0f) {
-    speed.rotation = speedHigh ? HIGH_ROTATION_PWM : LOW_ROTATION_PWM;
+    speed.rotation = HIGH_ROTATION_PWM;
     if (motion.vx == 0.0f && motion.vy == 0.0f) {
       // 純粋な旋回では、前後・横移動の上限を混ぜない。
-      return {0.0f, 0.0f, speed.rotation};
+      speed = {0.0f, 0.0f, speed.rotation};
     }
   }
-  return speed;
+  return speedHigh ? speed : scaleSpeedPreset(speed, MANUAL_LOW_SPEED_RATIO);
 }
 
 inline WheelValues wheelTargets(const WheelMix &mix, const Motion &motion, const SpeedPreset &speed,

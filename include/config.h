@@ -120,10 +120,15 @@ struct SpeedPreset {
   float rotation;
 };
 
-constexpr SpeedPreset LOW_SPEED{0.10f, 0.10f, 0.10f};
+constexpr SpeedPreset scaleSpeedPreset(const SpeedPreset &speed, float ratio)
+{
+  return {speed.forward * ratio, speed.sideways * ratio, speed.rotation * ratio};
+}
+
+constexpr float MANUAL_LOW_SPEED_RATIO = 0.80f;
 constexpr SpeedPreset NORMAL_SPEED{0.18f, 0.18f, 0.18f};
+constexpr SpeedPreset LOW_SPEED = scaleSpeedPreset(NORMAL_SPEED, MANUAL_LOW_SPEED_RATIO);
 constexpr float HIGH_ROTATION_PWM = 0.80f;
-constexpr float LOW_ROTATION_PWM = HIGH_ROTATION_PWM * 0.80f;
 constexpr float WHEEL_TEST_PWM = 0.10f;
 constexpr float RAMP_PER_SEC = 2.0f;
 // 機械的な停止時間は12V電源と車輪を使った確認後に調整する。
