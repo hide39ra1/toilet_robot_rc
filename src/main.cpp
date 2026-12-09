@@ -348,6 +348,10 @@ void setup()
   setupMotorPins();
   pinMode(ESTOP_GPIO, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(ESTOP_GPIO), captureEstop, RISING);
+#if !ARDUINO_USB_CDC_ON_BOOT
+  // UARTのFIFOより長いRCログを、制御ループを待たせずに送信する。
+  Serial.setTxBufferSize(1024);
+#endif
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);
 
