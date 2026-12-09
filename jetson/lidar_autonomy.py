@@ -9,6 +9,7 @@ import statistics
 import subprocess
 import sys
 import time
+from itertools import product
 from pathlib import Path
 
 
@@ -16,6 +17,9 @@ SDK = Path.home() / "slamtec-rplidar-sdk/output/Linux/Release/ultra_simple"
 POINT = re.compile(r"\s*(S\s+)?theta:\s*([\d.]+)\s+Dist:\s*([\d.]+)\s+Q:\s*(\d+)\s*")
 STOP_DISTANCE_M = 0.65
 HALF_CORRIDOR_M = 0.35
+MIN_WALL_POINTS = 8
+WALL_TOLERANCE_M = 0.10
+MAX_WALL_SLOPE = math.tan(math.radians(25))
 STOP = (0.0, 0.0, 0.0)
 
 
@@ -37,6 +41,25 @@ def complete_scans(lines, front_deg):
             points.append((distance * math.cos(angle), distance * math.sin(angle)))
 
 
+def sample_along_wall(points):
+    """Bound the number of line hypotheses while sampling along the full span."""
+    ordered = sorted(points)
+    last = len(ordered) - 1
+    return ordered if last < 8 else [ordered[last * i // 8] for i in range(9)]
+
+
+def wall_inliers(front, rear, distance, slope):
+    if not 0.25 < distance < 2.5 or abs(slope) > MAX_WALL_SLOPE:
+        return []
+    front_hits = [(x, y) for x, y in front if abs(y - distance - slope * x) <= WALL_TOLERANCE_M]
+    rear_hits = [(x, y) for x, y in rear if abs(y - distance - slope * x) <= WALL_TOLERANCE_M]
+    if min(len(front_hits), len(rear_hits)) < MIN_WALL_POINTS:
+        return []
+    if 2 * (len(front_hits) + len(rear_hits)) <= len(front) + len(rear):
+        return []
+    return front_hits + rear_hits
+
+
 def wall_position(points, side):
     """Estimate the wall's distance at the sensor and the angle of the wall."""
     front = []
@@ -48,21 +71,31 @@ def wall_position(points, side):
                 front.append((forward, distance))
             elif -1.5 < forward < -0.25:
                 rear.append((forward, distance))
-    if min(len(front), len(rear)) < 8:
+    if min(len(front), len(rear)) < MIN_WALL_POINTS:
         return None
 
-    front_x, front_distance = (statistics.median(axis) for axis in zip(*front))
-    rear_x, rear_distance = (statistics.median(axis) for axis in zip(*rear))
-    slope = (front_distance - rear_distance) / (front_x - rear_x)
-    distance = front_distance - slope * front_x
-    angle = math.atan(slope)
-    if not 0.25 < distance < 2.5 or abs(angle) > math.radians(25):
+    front_middle = tuple(statistics.median(axis) for axis in zip(*front))
+    rear_middle = tuple(statistics.median(axis) for axis in zip(*rear))
+    pairs = [(front_middle, rear_middle)]
+    pairs.extend(product(sample_along_wall(front), sample_along_wall(rear)))
+    best_hits = []
+    for (front_x, front_y), (rear_x, rear_y) in pairs:
+        slope = (front_y - rear_y) / (front_x - rear_x)
+        distance = front_y - slope * front_x
+        hits = wall_inliers(front, rear, distance, slope)
+        if len(hits) > len(best_hits):
+            best_hits = hits
+    if not best_hits:
         return None
 
-    residuals = [abs(y - distance - slope * x) for x, y in front + rear]
-    if sum(error <= 0.10 for error in residuals) < 0.75 * len(residuals):
+    # Refine the line using only points that supported it, then verify the result.
+    mean_x, mean_y = (statistics.fmean(axis) for axis in zip(*best_hits))
+    slope = (sum((x - mean_x) * (y - mean_y) for x, y in best_hits)
+             / sum((x - mean_x) ** 2 for x, _ in best_hits))
+    distance = mean_y - slope * mean_x
+    if not wall_inliers(front, rear, distance, slope):
         return None
-    return distance, angle
+    return distance, math.atan(slope)
 
 
 def plan(points, side, reference):
