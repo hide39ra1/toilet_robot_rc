@@ -1,0 +1,66 @@
+:root {
+  color-scheme: light;
+  font-family: "Segoe UI", "Noto Sans JP", sans-serif;
+  color: #182922;
+  background: #f1f4f0;
+  font-size: 15px;
+  --line: #dbe3db;
+  --green: #185947;
+  --muted: #526960;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.bar {
+  min-height: 86px; padding: 15px max(24px, calc((100vw - 1280px) / 2));
+  background: #172e26; color: #fafcf8; display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+}
+h1 { font-size: 1.42rem; margin: 0; letter-spacing: .025em; }
+h2 { font-size: 1.08rem; margin: 0; }
+p { margin: .35rem 0 0; }
+.bar p { color: #c8dbd0; font-size: .85rem; }
+.mode { padding: .45rem .8rem; background: #284d3f; color: #e1f5e9; border-radius: 6px; white-space: nowrap; }
+main { display: grid; grid-template-columns: minmax(0, 2.25fr) minmax(245px, .9fr); gap: 20px; max-width: 1328px; margin: 22px auto; padding: 0 24px; align-items: start; }
+.workspace, .panel { background: #ffffff; border: 1px solid var(--line); border-radius: 10px; }
+.heading { display: flex; align-items: center; justify-content: space-between; padding: 16px 19px; }
+.heading p, .legend, .detail, #placement { color: var(--muted); font-size: .85rem; }
+.zoom { display: flex; align-items: center; gap: .55rem; }
+.zoom output { font-variant-numeric: tabular-nums; min-width: 3.7em; text-align: center; }
+.map-view { max-height: min(63vh, 630px); min-height: 180px; overflow: auto; background: #dfe7e2; border-block: 1px solid var(--line); }
+canvas { width: 100%; height: auto; display: block; touch-action: none; }
+canvas.editing { cursor: crosshair; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; padding: 12px 18px 0; }
+.legend span { display: flex; gap: .4em; align-items: center; }
+.sample { border: 1px solid #aaa; border-radius: 2px; width: 12px; height: 12px; background: #f1f4ef; }
+.sample.wall { background: #253b35; }.sample.unknown { background: #93a39f; }.sample.route { background: #ce7851; }
+.map-tools { padding: 15px 18px 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.paint, .map-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.brush { display: flex; align-items: center; gap: .45rem; font-size: .85rem; }
+.brush input { width: 5.5rem; accent-color: var(--green); }
+.map-actions { margin-left: auto; }
+button, select { font: inherit; color: inherit; background: #f9fbf9; border: 1px solid var(--line); border-radius: 6px; padding: .55em .68em; }
+button:not(:disabled) { cursor: pointer; }
+button:not(:disabled):hover { border-color: #87a99a; background: #eef6f0; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid #377a60; outline-offset: 2px; }
+button[aria-pressed="true"] { border-color: #36795f; background: #d9eee0; }
+button:disabled { color: #767e79; opacity: .65; }
+button.primary { background: var(--green); color: white; border-color: var(--green); }
+button.primary:not(:disabled):hover { background: #237159; }
+.panel { padding: 17px; margin-bottom: 15px; }
+.status { margin-top: 12px; font-weight: 600; color: var(--green); }
+.detail { margin-top: 5px; }
+.destinations { display: grid; gap: 8px; margin-top: 12px; }
+.destinations button { display: flex; justify-content: space-between; font-weight: 600; text-align: left; }
+.destinations button[aria-current="true"] { background: #ddf0e2; border-color: #88b39b; }
+button.stop { margin-top: 10px; width: 100%; background: #a13431; border-color: #a13431; color: #fff; font-weight: 600; }
+button.stop:hover:not(:disabled) { background: #8d2826; border-color: #8d2826; }
+.initial { width: 100%; margin-top: 10px; font-size: .87rem; }
+.panel label { display: block; color: var(--muted); margin: 10px 0 4px; }
+.panel select, #place { width: 100%; }
+#place { margin-top: 9px; }
+.feedback { padding: 0 .4rem; color: var(--green); min-height: 1em; }
+.feedback.error { color: #982f2b; }
+@media (max-width: 800px) {
+  .bar { padding-inline: 16px; }
+  main { grid-template-columns: minmax(0, 1fr); padding-inline: 14px; gap: 14px; }
+  .map-actions { margin-left: 0; }
+}

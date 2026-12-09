@@ -1,0 +1,43 @@
+"""LiDAR, vehicle TF and the fixed-map Nav2 stack."""
+
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+
+def generate_launch_description():
+    params = LaunchConfiguration("params")
+    lidar = LaunchConfiguration("lidar")
+    managed = [
+        ("nav2_map_server", "map_server", "map_server"),
+        ("nav2_amcl", "amcl", "amcl"),
+        ("nav2_planner", "planner_server", "planner_server"),
+        ("nav2_controller", "controller_server", "controller_server"),
+        ("nav2_bt_navigator", "bt_navigator", "bt_navigator"),
+        ("nav2_collision_monitor", "collision_monitor", "collision_monitor"),
+    ]
+    return LaunchDescription([
+        DeclareLaunchArgument("params"),
+        DeclareLaunchArgument("lidar"),
+        Node(package="tf2_ros", executable="static_transform_publisher",
+             arguments=["--x", "0", "--y", "0", "--z", "0", "--yaw", "3.141592653589793",
+                        "--frame-id", "base_link", "--child-frame-id", "laser"]),
+        Node(package="sllidar_ros2", executable="sllidar_node", name="sllidar_node", output="screen",
+             remappings=[("scan", "/scan_raw")],
+             parameters=[{"channel_type": "serial", "serial_port": ParameterValue(lidar, value_type=str),
+                          "serial_baudrate": 115200, "frame_id": "laser",
+                          "inverted": False, "angle_compensate": True}]),
+        Node(package="toilet_robot_mapping", executable="rear_scan_filter.py", output="screen"),
+        Node(package="rf2o_laser_odometry", executable="rf2o_laser_odometry_node",
+             name="rf2o_laser_odometry_node", output="screen",
+             parameters=[{"laser_scan_topic": "/scan", "odom_topic": "/odom_rf2o", "publish_tf": True,
+                          "base_frame_id": "base_link", "odom_frame_id": "odom",
+                          "init_pose_from_topic": "", "freq": 10.0}]),
+        *(Node(package=package, executable=executable, name=name, parameters=[params], output="screen",
+               remappings=[("cmd_vel", "/cmd_vel_nav")] if name == "controller_server" else [])
+          for package, executable, name in managed),
+        Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="lifecycle_manager",
+             parameters=[{"autostart": True, "node_names": [name for _, _, name in managed]}]),
+    ])

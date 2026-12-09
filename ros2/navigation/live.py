@@ -1,0 +1,363 @@
+"""Run the navigation stack and bridge its admitted velocity commands to the ESP32."""
+
+from dataclasses import dataclass
+import math
+import os
+from pathlib import Path
+import signal
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import RLock, Thread
+import time
+
+import rclpy
+import serial
+import yaml
+from action_msgs.msg import GoalStatus
+from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
+from nav2_msgs.action import NavigateToPose
+from nav2_msgs.msg import CollisionMonitorState
+from nav_msgs.msg import Odometry, Path as NavPath
+from rclpy.action import ActionClient
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.signals import SignalHandlerOptions
+from rclpy.time import Time
+from sensor_msgs.msg import LaserScan
+from tf2_ros import Buffer, TransformException, TransformListener
+
+from nav_config import parameters
+from protocol import drive_command
+
+
+HERE = Path(__file__).resolve().parent
+
+
+def planar_pose(position, rotation):
+    yaw = math.atan2(2 * (rotation.w * rotation.z + rotation.x * rotation.y),
+                     1 - 2 * (rotation.y ** 2 + rotation.z ** 2))
+    result = (position.x, position.y, yaw)
+    return result if all(map(math.isfinite, result)) else None
+
+
+class Board:
+    def __init__(self, address):
+        self.serial = serial.Serial(address, 115200, timeout=0, write_timeout=0.08, exclusive=True)
+        self.buffer = b""
+        self.stage = "idle"
+        self.arm_time = 0.0
+
+    def stop(self):
+        if self.stage != "idle":
+            self.stage = "idle"
+            self.write(b"!\nAUTO STOP\n")
+
+    def write(self, data):
+        if self.serial.write(data) != len(data):
+            raise OSError("ESP32への書き込みが途中で切れました")
+
+    def close(self):
+        try:
+            self.stop()
+        finally:
+            self.serial.close()
+
+    def poll(self, now):
+        if self.stage == "idle":
+            return
+        *lines, self.buffer = (self.buffer + self.serial.read(4096)).split(b"\n")
+        self.buffer = self.buffer[-384:]
+        replies = {line.rstrip(b"\r") for line in lines}
+        if b"AUTO DENIED" in replies or b"AUTO STOPPED" in replies:
+            raise OSError("ESP32が停止しました。ラジコンの中立とCH5 OFFを確認してください")
+        if b"AUTO ARMED" in replies:
+            self.stage = "ready"
+        if self.stage == "arming" and now - self.arm_time >= 0.22:
+            raise OSError("ESP32の発進許可が返りませんでした")
+
+    def send(self, command, now):
+        if self.stage == "idle":
+            if command == b"NAV DRIVE 0 0 0\n":
+                return
+            self.serial.reset_input_buffer()
+            self.buffer = b""
+            self.arm_time = now
+            self.stage = "arming"
+            self.write(b"\nNAV ARM\n")
+        elif self.stage == "ready":
+            self.write(command)
+
+
+@dataclass(eq=False)
+class Goal:
+    name: str
+    sent: float
+    handle: object = None
+
+
+class LiveNavigation:
+    def __init__(self, args, map_path):
+        self.args, self.map_path = args, map_path
+        self.limits = (args.max_forward, args.max_sideways, args.max_turn)
+        self.lock = RLock()
+        self.state = "起動中"
+        self.detail = "LiDARとNav2の起動を待っています"
+        self.pending = self.goal = self.initial_sent = None
+        self.retiring = set()
+        self.command = self.position = self.confident = None
+        self.path = []
+        self.scan_time = self.odom_time = self.command_time = self.browser_time = 0.0
+        self.blocked = self.ready = self.faulted = False
+        self.board = self.stack = self.executor = self.thread = self.node = self.temporary = None
+        self.initialized = False
+
+    def __enter__(self):
+        try:
+            self.temporary = TemporaryDirectory(prefix="toilet-nav2-")
+            config = Path(self.temporary.name) / "nav2.yaml"
+            config.write_text(yaml.safe_dump(parameters(self.args, self.map_path)), encoding="utf-8")
+            self.board = Board(self.args.serial)
+            logfile = self.map_path.parent / "navigation.log"
+            with logfile.open("ab") as log:
+                self.stack = subprocess.Popen(
+                    ["ros2", "launch", str(HERE / "stack.launch.py"),
+                     f"params:={config}", f"lidar:={self.args.lidar}"],
+                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                )
+            rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+            self.initialized = True
+            self.node = rclpy.create_node("toilet_navigation_operator")
+            self.client = ActionClient(self.node, NavigateToPose, "/navigate_to_pose")
+            self.initial_pose_pub = self.node.create_publisher(PoseWithCovarianceStamped, "/initialpose", 10)
+            self.tf = Buffer()
+            self.tf_listener = TransformListener(self.tf, self.node)
+            self.node.create_subscription(LaserScan, "/scan", self.scan, qos_profile_sensor_data)
+            self.node.create_subscription(Odometry, "/odom_rf2o", self.odom, qos_profile_sensor_data)
+            self.node.create_subscription(PoseWithCovarianceStamped, "/amcl_pose", self.localize, 10)
+            self.node.create_subscription(Twist, "/cmd_vel", self.velocity, 10)
+            self.node.create_subscription(CollisionMonitorState, "/collision_monitor_state", self.obstacle, 10)
+            self.node.create_subscription(NavPath, "/plan", self.plan, 10)
+            self.node.create_timer(0.05, self.tick)
+            self.executor = SingleThreadedExecutor()
+            self.executor.add_node(self.node)
+            self.thread = Thread(target=self.spin, daemon=True)
+            self.thread.start()
+            return self
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
+
+    def __exit__(self, *_):
+        with self.lock:
+            self.faulted = True
+            self.finish("停止", "操作画面を終了しました")
+        if self.executor:
+            self.executor.shutdown(timeout_sec=1.0)
+        if self.thread:
+            self.thread.join(timeout=1.0)
+        if self.node:
+            self.node.destroy_node()
+        if self.initialized:
+            rclpy.try_shutdown()
+        if self.board:
+            self.board.close()
+        if self.stack and self.stack.poll() is None:
+            try:
+                os.killpg(self.stack.pid, signal.SIGINT)
+                self.stack.wait(timeout=6.0)
+            except ProcessLookupError:
+                pass
+            except subprocess.TimeoutExpired:
+                os.killpg(self.stack.pid, signal.SIGKILL)
+                self.stack.wait()
+        if self.temporary:
+            self.temporary.cleanup()
+
+    def spin(self):
+        try:
+            self.executor.spin()
+        except Exception as error:
+            with self.lock:
+                self.faulted = True
+                self.finish("停止", str(error))
+
+    def scan(self, message):
+        if any(message.range_min <= value <= message.range_max for value in message.ranges):
+            self.scan_time = time.monotonic()
+
+    def odom(self, message):
+        if planar_pose(message.pose.pose.position, message.pose.pose.orientation):
+            self.odom_time = time.monotonic()
+
+    def localize(self, message):
+        cov = message.pose.covariance
+        self.confident = all(0 <= cov[index] <= limit for index, limit in ((0, 0.25), (7, 0.25), (35, 0.30)))
+
+    def velocity(self, message):
+        if self.goal and self.goal.handle:
+            self.command = (message.linear.x, message.linear.y, message.angular.z)
+            self.command_time = time.monotonic()
+
+    def obstacle(self, message):
+        self.blocked = message.action_type == CollisionMonitorState.STOP
+
+    def plan(self, message):
+        if self.goal and message.header.frame_id == "map":
+            poses = message.poses
+            self.path = [(p.pose.position.x, p.pose.position.y) for p in poses[::max(1, len(poses)//250)]
+                         if math.isfinite(p.pose.position.x) and math.isfinite(p.pose.position.y)]
+
+    def snapshot(self):
+        with self.lock:
+            return {"state": self.state, "detail": self.detail, "ready": self.ready and not self.faulted,
+                    "busy": self.goal is not None or self.pending is not None or bool(self.retiring),
+                    "goal": self.goal.name if self.goal else None, "robot": self.position, "path": list(self.path)}
+
+    def submit(self, action, name=None, pose=None):
+        with self.lock:
+            if action != "stop" and (self.faulted or self.goal or self.pending or self.retiring):
+                raise ValueError("停止してから次の操作を行ってください")
+            if action == "go" and not self.ready:
+                raise ValueError("自己位置とLiDARを確認し、準備完了になってから発進してください")
+            self.pending = (action, name, pose)
+            self.browser_time = time.monotonic()
+
+    def browser_heartbeat(self):
+        with self.lock:
+            self.browser_time = time.monotonic()
+
+    def set_pose(self, target, values):
+        x, y, yaw = values
+        target.position.x, target.position.y = x, y
+        target.orientation.z, target.orientation.w = math.sin(yaw/2), math.cos(yaw/2)
+
+    def initialize(self, pose, now):
+        if self.initial_pose_pub.get_subscription_count() == 0:
+            self.state, self.detail = "起動中", "AMCLの起動後に初期位置を設定してください"
+            return
+        msg = PoseWithCovarianceStamped()
+        msg.header.frame_id, msg.header.stamp = "map", self.node.get_clock().now().to_msg()
+        self.set_pose(msg.pose.pose, pose)
+        msg.pose.covariance[0], msg.pose.covariance[7], msg.pose.covariance[35] = 0.04, 0.04, 0.07
+        self.confident = None
+        self.initial_sent = now
+        self.ready = False
+        self.state, self.detail = "位置確認中", "ステーションでの自己位置を確認しています"
+        self.initial_pose_pub.publish(msg)
+
+    def start_goal(self, name, pose, now):
+        goal = Goal(name, now)
+        self.goal = goal
+        self.path, self.command = [], None
+        self.state, self.detail = "経路計算中", ""
+        message = NavigateToPose.Goal()
+        message.pose.header.frame_id, message.pose.header.stamp = "map", self.node.get_clock().now().to_msg()
+        self.set_pose(message.pose.pose, pose)
+        message.behavior_tree = str(HERE / "navigate.xml")
+        self.client.send_goal_async(message).add_done_callback(lambda future: self.accepted(goal, future))
+
+    def accepted(self, goal, future):
+        with self.lock:
+            handle = future.result()
+            if self.goal is not goal:
+                if handle and handle.accepted:
+                    handle.get_result_async().add_done_callback(lambda result: self.result(goal, result))
+                    handle.cancel_goal_async()
+                else:
+                    self.retiring.discard(goal)
+                return
+            if not handle or not handle.accepted:
+                self.finish("停止", "Nav2が地点を受け付けませんでした")
+                return
+            goal.handle = handle
+            handle.get_result_async().add_done_callback(lambda result: self.result(goal, result))
+
+    def result(self, goal, future):
+        with self.lock:
+            if self.goal is not goal:
+                self.retiring.discard(goal)
+                return
+            outcome = future.result()
+            if outcome and outcome.status == GoalStatus.STATUS_SUCCEEDED:
+                self.finish("到着", "", cancel=False)
+            else:
+                self.finish("停止", "経路を完了できませんでした。通路と自己位置を確認してください", cancel=False)
+
+    def finish(self, state, detail, cancel=True):
+        try:
+            if self.board:
+                self.board.stop()
+        except OSError as error:
+            detail = f"{detail} USB停止指令の送信に失敗しました: {error}"
+            self.faulted = True
+        goal, self.goal = self.goal, None
+        self.command = None
+        self.path = []
+        if cancel and goal:
+            self.retiring.add(goal)
+            if goal.handle:
+                try:
+                    goal.handle.cancel_goal_async()
+                except RuntimeError as error:
+                    detail = f"{detail} Nav2の目標を取り消せませんでした: {error}"
+                    self.faulted = True
+        self.state, self.detail = state, detail
+
+    def update_position(self):
+        try:
+            tf = self.tf.lookup_transform("map", "base_link", Time())
+        except TransformException:
+            self.position = None
+            return
+        stamp = Time.from_msg(tf.header.stamp)
+        age = self.node.get_clock().now().nanoseconds - stamp.nanoseconds
+        valid = stamp.nanoseconds != 0 and -500_000_000 <= age <= 750_000_000
+        self.position = planar_pose(tf.transform.translation, tf.transform.rotation) if valid else None
+
+    def tick(self):
+        with self.lock:
+            try:
+                self.step(time.monotonic())
+            except Exception as error:
+                self.faulted = True
+                self.finish("停止", f"ナビゲーションを再起動してください: {error}")
+
+    def step(self, now):
+        if self.faulted:
+            return
+        if self.stack.poll() is not None:
+            raise OSError("ROS 2の起動が終了しました。navigation.logを確認してください")
+        self.board.poll(now)
+        self.update_position()
+        sensors = now - self.scan_time < 0.45 and now - self.odom_time < 0.65
+        self.ready = (self.initial_sent is not None and self.confident and self.position is not None
+                      and sensors and not self.blocked and self.client.server_is_ready())
+        if self.pending:
+            request, self.pending = self.pending, None
+            action, name, pose = request
+            if action == "stop":
+                self.finish("停止", "ブラウザから停止しました")
+            elif action == "initial":
+                self.initialize(pose, now)
+            elif self.ready:
+                self.start_goal(name, pose, now)
+            else:
+                self.finish("停止", "発進前に自己位置またはLiDARが無効になりました")
+        if not self.goal:
+            if self.ready and self.state in ("起動中", "位置確認中"):
+                self.state, self.detail = "待機中", ""
+            return
+        if now - self.browser_time > 2.0:
+            self.finish("停止", "ブラウザとの通信が途切れました")
+        elif not self.ready:
+            reason = "走行方向に障害物があります" if self.blocked else "自己位置またはLiDARの更新が途切れました"
+            self.finish("停止", reason)
+        elif self.command is None:
+            if now - self.goal.sent > 8.0:
+                self.finish("停止", "Nav2から速度指令が届きませんでした")
+        elif now - self.command_time > 0.25:
+            self.finish("停止", "速度指令の通信が途切れました")
+        else:
+            self.board.send(drive_command(self.command, self.limits, self.args.min_pwm), now)
+            if self.board.stage == "ready":
+                self.state = "走行中"

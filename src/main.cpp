@@ -406,9 +406,12 @@ void loop()
     if constexpr (!monitorMode) {
       const float dt = std::min(static_cast<float>(intervalUs) * 1e-6f, 0.05f);
       if (drive.driving()) {
-        applyWheelTargets(autoWheelTargets(wheelMix, drive.motion()), AUTO_PWM, dt,
-                          sample.nowUs, AUTO_RAMP_PER_SEC);
-      } else if (drive.stopped() || !allowed) {
+        constexpr SpeedPreset navSpeed{AUTO_PWM, AUTO_PWM, AUTO_PWM};
+        const auto targets = drive.navigating()
+          ? wheelTargets(wheelMix, drive.motion(), navSpeed, true)
+          : autoWheelTargets(wheelMix, drive.motion());
+        applyWheelTargets(targets, AUTO_PWM, dt, sample.nowUs, AUTO_RAMP_PER_SEC);
+      } else if (drive.armed() || drive.stopped() || !allowed) {
         stopAll(sample.nowUs);
       } else {
         moveRover(motion, input.speedHigh, dt, sample.nowUs);

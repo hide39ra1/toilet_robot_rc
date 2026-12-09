@@ -18,6 +18,10 @@ bash ros2/start_mapping.sh
 
 JetsonのROS 2 JazzyでLiDARのスキャンから地図を作ります。地図作成中の機体は手押しまたはラジコンで動かします。[起動と地図保存の手順](https://github.com/emperorMiffy/toilet_robot_ros2/blob/345bdae56e2be6a080c18330eead0408ee4d2e50/README.md)
 
+## 地図編集と地点指定ナビゲーション
+
+地図の壁・通行可・未確認セルをブラウザで編集し、ステーション・地点A・地点Bを登録できます。編集済み地図のプレビューと、Jetson・Nav2・ESP32を使った実機試作用の手順は [ナビゲーションのREADME](ros2/navigation/README.md) にあります。
+
 ## 操作と配線
 
 DS-600はミキシングOFFにします。液晶に①も②も表示されない状態です。

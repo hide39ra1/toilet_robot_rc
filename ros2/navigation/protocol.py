@@ -1,0 +1,20 @@
+"""Convert ROS axes into the bounded USB navigation command."""
+
+import math
+
+
+def drive_command(velocity, limits, min_pwm=0.0):
+    forward, left, ccw = velocity
+    if not all(map(math.isfinite, velocity)) or forward < -0.001:
+        raise ValueError("後退または無効な速度指令を受信しました")
+
+    axes = [max(0.0, forward) / limits[0], -left / limits[1], -ccw / limits[2]]
+    axes = [max(-1.0, min(1.0, axis)) for axis in axes]
+    total = sum(map(abs, axes))
+    if total < 0.01:
+        axes = [0.0, 0.0, 0.0]
+    elif total < min_pwm / 0.80:
+        # In this X layout the largest wheel target is the sum of the axis magnitudes.
+        axes = [axis * (min_pwm / 0.80) / total for axis in axes]
+    x, y, yaw = (round(1000 * axis) for axis in axes)
+    return f"NAV DRIVE {x} {y} {yaw}\n".encode("ascii")

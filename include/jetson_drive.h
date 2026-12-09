@@ -27,7 +27,7 @@ public:
   void beginLoop(bool permitted, std::uint64_t nowUs)
   {
     stopped_ = false;
-    if (armed_ && (!permitted || nowUs - lastCommandUs_ >= AUTO_TIMEOUT_US)) stop();
+    if (armed() && (!permitted || nowUs - lastCommandUs_ >= AUTO_TIMEOUT_US)) stop();
   }
 
   std::string_view receive(char byte, bool permitted, std::uint64_t nowUs)
@@ -37,7 +37,7 @@ public:
         line_[length_++] = byte;
       } else {
         length_ = line_.size() + 1;
-        if (armed_) stop();
+        if (armed()) stop();
       }
       return {};
     }
@@ -47,16 +47,22 @@ public:
 
     if (line == "PING") return "\nPONG\n";
     if (line == "AUTO STOP") {
-      if (armed_) stop();
+      if (armed()) stop();
       return {};
     }
-    if (line == "AUTO ARM") {
-      if (!permitted || stopped_ || armed_) return "\nAUTO DENIED\n";
+    if (line == "AUTO ARM" || line == "NAV ARM") {
+      if (!permitted || stopped_ || armed()) return "\nAUTO DENIED\n";
       lastCommandUs_ = nowUs;
-      armed_ = true;
+      mode_ = line == "NAV ARM" ? Mode::Navigation : Mode::WallFollowing;
       return "\nAUTO ARMED\n";
     }
-    if (!armed_) return {};
+    if (!armed()) return {};
+
+    if (navigating()) {
+      if (readNavigation(line)) lastCommandUs_ = nowUs;
+      else stop();
+      return {};
+    }
 
     constexpr std::string_view prefix = "AUTO DRIVE ";
     if (line.substr(0, prefix.size()) == prefix) {
@@ -76,11 +82,39 @@ public:
     return {};
   }
 
-  bool driving() const { return armed_ && motion_.vx > 0.0f; }
+  bool armed() const { return mode_ != Mode::None; }
+  bool navigating() const { return mode_ == Mode::Navigation; }
+  bool driving() const
+  {
+    return armed() && (motion_.vx != 0.0f || motion_.vy != 0.0f || motion_.wz != 0.0f);
+  }
   bool stopped() const { return stopped_; }
   const Motion &motion() const { return motion_; }
 
 private:
+  enum class Mode { None, WallFollowing, Navigation };
+
+  bool readNavigation(std::string_view line)
+  {
+    constexpr std::string_view prefix = "NAV DRIVE ";
+    if (line.substr(0, prefix.size()) != prefix) return false;
+    line.remove_prefix(prefix.size());
+    const auto first = line.find(' ');
+    if (first == std::string_view::npos) return false;
+    const auto second = line.find(' ', first + 1);
+    if (second == std::string_view::npos) return false;
+    int forward = 0;
+    int lateral = 0;
+    int turn = 0;
+    if (!parseAxis(line.substr(0, first), 1000, forward) || forward < 0 ||
+        !parseAxis(line.substr(first + 1, second - first - 1), 1000, lateral) ||
+        !parseAxis(line.substr(second + 1), 1000, turn)) {
+      return false;
+    }
+    motion_ = {forward / 1000.0f, lateral / 1000.0f, turn / 1000.0f};
+    return true;
+  }
+
   static bool parseAxis(std::string_view text, int limit, int &value)
   {
     if (text.empty()) return false;
@@ -93,14 +127,14 @@ private:
   {
     motion_ = {};
     stopped_ = true;
-    armed_ = false;
+    mode_ = Mode::None;
   }
 
   std::array<char, 32> line_{};
   std::size_t length_ = 0;
   std::uint64_t lastCommandUs_ = 0;
   Motion motion_{};
-  bool armed_ = false;
+  Mode mode_ = Mode::None;
   bool stopped_ = false;
 };
 
