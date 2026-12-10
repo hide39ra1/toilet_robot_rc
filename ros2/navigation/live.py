@@ -35,6 +35,7 @@ from scan_view import scan_points
 
 
 HERE = Path(__file__).resolve().parent
+COLLISION_CLEAR_SECONDS = 1.0
 
 
 def planar_pose(position, rotation):
@@ -117,6 +118,8 @@ class LiveNavigation:
         self.nav_start_request = self.nav_start_sent = None
         self.last_collision_check = float("-inf")
         self.block_reason = None
+        self.collision_clear = True
+        self.collision_clear_since = None
         self.ready = self.faulted = False
         self.board = self.stack = self.executor = self.thread = self.node = self.temporary = None
         self.initialized = False
@@ -244,12 +247,26 @@ class LiveNavigation:
             self.command_time = time.monotonic()
 
     def obstacle(self, message):
-        if message.action_type != CollisionMonitorState.STOP:
-            self.block_reason = None
-        elif message.polygon_name == "invalid source":
-            self.block_reason = "衝突監視に必要なLiDARデータを待っています"
-        else:
-            self.block_reason = "停止領域に障害物があります"
+        with self.lock:
+            self.collision_clear = message.action_type != CollisionMonitorState.STOP
+            if self.collision_clear:
+                return
+            self.ready = False
+            self.collision_clear_since = None
+            if message.polygon_name == "invalid source":
+                self.block_reason = "衝突監視用のLiDARデータまたは座標変換が不安定です"
+            else:
+                self.block_reason = "停止領域で障害物を検出しました"
+
+    def confirm_collision_clearance(self, now, sensors_ready):
+        if not sensors_ready or not self.collision_clear:
+            self.collision_clear_since = None
+        elif self.block_reason is not None:
+            if self.collision_clear_since is None:
+                self.collision_clear_since = now
+            elif now - self.collision_clear_since >= COLLISION_CLEAR_SECONDS:
+                self.block_reason = None
+                self.collision_clear_since = None
 
     def plan(self, message):
         if self.goal and message.header.frame_id == "map":
@@ -417,7 +434,9 @@ class LiveNavigation:
         sensors = now - self.scan_time < 0.45 and now - self.odom_time < 0.65
         localized = self.initial_sent is not None and self.position is not None and self.confident is not None and sensors
         nav_active = self.start_navigation_when_localized(now, localized)
-        self.ready = localized and self.confident and self.block_reason is None and nav_active
+        sensors_ready = localized and self.confident and nav_active
+        self.confirm_collision_clearance(now, sensors_ready)
+        self.ready = sensors_ready and self.block_reason is None
         if self.pending:
             request, self.pending = self.pending, None
             action, name, pose = request

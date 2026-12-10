@@ -79,11 +79,42 @@ class LiveTest(unittest.TestCase):
         self.assertEqual((probe.linear.x, probe.linear.y, probe.angular.z), (0, 0, 0))
         self.nav.obstacle(SimpleNamespace(action_type=0, polygon_name=""))
         self.nav.result(goal, None)
-        self.nav.step(10.2)
+        for now in (10.25, 10.5, 10.75, 11.0):
+            self.nav.scan_time = self.nav.odom_time = now
+            self.nav.step(now)
+            self.assertEqual(self.nav.state, "保護範囲確認中")
+            self.assertFalse(self.nav.ready)
+        self.nav.scan_time = self.nav.odom_time = 11.25
+        self.nav.step(11.25)
         self.assertEqual(self.nav.state, "待機中")
         self.assertTrue(self.nav.ready)
         self.assertIsNone(self.nav.goal)
         self.nav.board.send.assert_not_called()
+
+    def test_intermittent_collision_reports_reset_the_clearance_interval(self):
+        self.nav.goal = None
+        stop = SimpleNamespace(action_type=1, polygon_name="invalid source")
+        clear = SimpleNamespace(action_type=0, polygon_name="")
+        for now in (10.0, 10.5, 11.0):
+            self.nav.obstacle(stop)
+            self.nav.scan_time = self.nav.odom_time = now
+            self.nav.step(now)
+            self.assertIn("座標変換", self.nav.detail)
+            self.nav.obstacle(clear)
+            self.nav.step(now + .25)
+            self.assertEqual(self.nav.state, "保護範囲確認中")
+            self.assertFalse(self.nav.ready)
+
+        self.nav.scan_time = self.nav.odom_time = 11.75
+        self.nav.step(11.75)
+        self.assertFalse(self.nav.ready)
+        self.nav.step(12.25)  # Stale LiDAR interrupts the clearance interval.
+        self.nav.scan_time = self.nav.odom_time = 12.5
+        self.nav.step(12.5)
+        self.assertFalse(self.nav.ready)
+        self.nav.scan_time = self.nav.odom_time = 13.5
+        self.nav.step(13.5)
+        self.assertTrue(self.nav.ready)
 
     def test_operator_disconnect_stops_and_cancels_even_with_fresh_command(self):
         self.nav.browser_time = 7
