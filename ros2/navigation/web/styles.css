@@ -58,6 +58,11 @@ button.stop:hover:not(:disabled) { background: #8d2826; border-color: #8d2826; }
 #place { margin-top: 9px; }
 .feedback { padding: 0 .4rem; color: var(--green); min-height: 1em; }
 .feedback.error { color: #982f2b; }
+.lidar-panel { margin-top: 15px; }
+#lidar { max-width: 280px; margin: .5rem auto 0; }
+.lidar-panel .legend { gap: .4rem .9rem; padding: .5rem 0 0; }
+.sample.lidar-used { background: #0075c2; border-color: #0075c2; }
+.sample.lidar-excluded { background: #79488c; border-color: #79488c; }
 @media (max-width: 800px) {
   .bar { padding-inline: 16px; }
   main { grid-template-columns: minmax(0, 1fr); padding-inline: 14px; gap: 14px; }

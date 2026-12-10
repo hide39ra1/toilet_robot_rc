@@ -24,6 +24,7 @@ from nav_config import parameters
 from protocol import drive_command
 from runtime import lock_robot
 from scan_filter import mask_rear_ranges
+from scan_view import scan_points
 from server import make_server
 
 
@@ -60,6 +61,12 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(len(filtered), len(scan))
         self.assertEqual(sum(map(math.isnan, filtered)), 601)
         self.assertEqual(scan, [2.0] * 1440)
+
+    def test_lidar_view_projects_mounting_pose_and_marks_excluded_beams(self):
+        scan = SimpleNamespace(ranges=[1.0, 2.0, 3.0, 4.0, math.nan, math.inf, 0.0, 11.0],
+                               angle_min=0.0, angle_increment=math.pi / 2, range_min=.1, range_max=10.0)
+        self.assertEqual(scan_points(scan, (.1, -.2, math.pi)),
+                         [[-.9, -.2, True], [.1, -2.2, False], [3.1, -.2, False], [.1, 3.8, False]])
 
     def test_edited_map_is_used_and_original_is_unchanged(self):
         initial_yaml, initial_image = self.source.read_bytes(), self.image.read_bytes()
@@ -276,10 +283,12 @@ class PrototypeTest(unittest.TestCase):
 
     def test_http_controls_are_separate(self):
         driver = DriveControls(MapStore.open_saved(self.store.map_path), Mock())
-        for page, app, status, forbidden, page_label, absent_id in (
-                ("editor", self.editor, None, "/api/go", "地図編集", 'id="stop"'),
-                ("drive", driver, driver.status, "/api/map", "地点指定走行", 'id="save-map"')):
-            with self.subTest(page=page), make_server(app, 0, page, status) as server:
+        driver.live.scan_snapshot.return_value = {"state": "live", "points": [[1, 0, False]],
+                                                  "pose": self.store.pose("a")}
+        for page, app, status, scan, forbidden, page_label, absent_id in (
+                ("editor", self.editor, None, None, "/api/go", "地図編集", 'id="stop"'),
+                ("drive", driver, driver.status, driver.scan, "/api/map", "地点指定走行", 'id="save-map"')):
+            with self.subTest(page=page), make_server(app, 0, page, status, scan) as server:
                 thread = Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 client = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
@@ -290,6 +299,17 @@ class PrototypeTest(unittest.TestCase):
                     html = response.read().decode()
                     self.assertIn(page_label, html)
                     self.assertNotIn(absent_id, html)
+                    self.assertEqual('id="lidar"' in html, page == "drive")
+                    client.request("GET", "/api/scan", headers={"X-Navigation-Operator": "1"})
+                    response = client.getresponse()
+                    live_scan = json.loads(response.read())
+                    self.assertEqual(response.status, 200 if page == "drive" else 404)
+                    if page == "drive":
+                        self.assertEqual(live_scan["points"], [[1, 0, False]])
+                        self.assertAlmostEqual(live_scan["pose"]["column"], 7.5)
+                        self.assertAlmostEqual(live_scan["pose"]["row"], 4.5)
+                        self.assertAlmostEqual(live_scan["pose"]["heading"], .2)
+                    driver.live.browser_heartbeat.assert_not_called()
                     client.request("POST", forbidden, "{}", {
                         "Content-Type": "application/json",
                         "Origin": f"http://127.0.0.1:{server.server_port}",

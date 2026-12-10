@@ -35,6 +35,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_reply(200, app.store.snapshot())
         if self.path == "/api/status" and self.server.status is not None:
             return self.json_reply(200, self.server.status(self.headers.get("X-Navigation-Operator") == "1"))
+        if self.path == "/api/scan" and self.server.scan is not None:
+            return self.json_reply(200, self.server.scan())
         if self.path in self.server.files:
             name, mime = self.server.files[self.path]
             return self.reply(200, (WEB / name).read_bytes(), mime)
@@ -65,13 +67,14 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def make_server(app, port, page, status=None):
+def make_server(app, port, page, status=None, scan=None):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     actual_port = server.server_port
     server.local_hosts = {f"127.0.0.1:{actual_port}", f"localhost:{actual_port}"}
     server.app = app
     server.actions = app.actions
     server.status = status
+    server.scan = scan
     server.files = {"/": (f"{page}.html", "text/html"),
                     f"/{page}.js": (f"{page}.js", "text/javascript"),
                     "/map.js": ("map.js", "text/javascript"),

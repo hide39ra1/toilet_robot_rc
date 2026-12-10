@@ -6,13 +6,16 @@ import math
 REAR_HALF_ANGLE = math.radians(75)
 
 
+def is_rear_beam(angle_in_base):
+    return abs(math.remainder(angle_in_base - math.pi, math.tau)) <= REAR_HALF_ANGLE + 1e-6
+
+
 def mask_rear_ranges(ranges, angle_min, angle_increment, laser_yaw):
     """Keep the LaserScan beam indices and mark excluded ranges invalid."""
     filtered = list(ranges)
-    rear_axis = math.pi - laser_yaw
     for index in range(len(filtered)):
         beam = angle_min + index * angle_increment
-        if abs(math.remainder(beam - rear_axis, math.tau)) <= REAR_HALF_ANGLE + 1e-6:
+        if is_rear_beam(beam + laser_yaw):
             filtered[index] = math.nan
     return filtered
 

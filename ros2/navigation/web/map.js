@@ -8,7 +8,7 @@ const cellsCanvas = document.createElement("canvas");
 const cellsContext = cellsCanvas.getContext("2d");
 const colors = [[242, 246, 238], [37, 59, 53], [147, 163, 159]];
 let map, grid, image, status, placement = null;
-let zoom = 1, paintFrame = 0;
+let zoom = 1, paintFrame = 0, rasterDirty = false, mapOverlay = null;
 
 async function api(path, data) {
   const response = await fetch(path, data === undefined ? {
@@ -59,6 +59,7 @@ function colorCell(index) {
   image.data[offset + 1] = color[1];
   image.data[offset + 2] = color[2];
   image.data[offset + 3] = 255;
+  rasterDirty = true;
 }
 
 function drawMarker(point, label, color, centered = false) {
@@ -99,8 +100,12 @@ function redraw() {
     }
     ctx.setTransform(resolution, 0, 0, resolution, 0, 0);
     ctx.imageSmoothingEnabled = false;
-    cellsContext.putImageData(image, 0, 0);
+    if (rasterDirty) {
+      cellsContext.putImageData(image, 0, 0);
+      rasterDirty = false;
+    }
     ctx.drawImage(cellsCanvas, 0, 0);
+    mapOverlay?.(ctx);
     if (status?.path?.length) {
       ctx.strokeStyle = "#c15d38";
       ctx.lineWidth = Math.max(1, map.width / 95);

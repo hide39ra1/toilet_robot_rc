@@ -1,5 +1,6 @@
 """Run the navigation stack and bridge its admitted velocity commands to the ESP32."""
 
+from collections import deque
 from contextlib import ExitStack
 from dataclasses import dataclass
 import math
@@ -30,6 +31,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from nav_config import parameters
 from protocol import drive_command
 from runtime import stop_ros_group
+from scan_view import scan_points
 
 
 HERE = Path(__file__).resolve().parent
@@ -108,6 +110,7 @@ class LiveNavigation:
         self.retiring = set()
         self.command = self.position = self.confident = None
         self.path = []
+        self.raw_scans = deque(maxlen=8)
         self.scan_time = self.odom_time = self.command_time = self.browser_time = 0.0
         self.nav_checked = self.nav_requested = float("-inf")
         self.nav_state_request = None
@@ -139,6 +142,7 @@ class LiveNavigation:
             self.tf = Buffer()
             self.tf_listener = TransformListener(self.tf, self.node)
             self.node.create_subscription(LaserScan, "/scan", self.scan, qos_profile_sensor_data)
+            self.node.create_subscription(LaserScan, "/scan_raw", self.raw_scan, qos_profile_sensor_data)
             self.node.create_subscription(Odometry, "/odom_rf2o", self.odom, qos_profile_sensor_data)
             self.node.create_subscription(PoseWithCovarianceStamped, "/amcl_pose", self.localize, 10)
             self.node.create_subscription(Twist, "/cmd_vel", self.velocity, 10)
@@ -185,6 +189,43 @@ class LiveNavigation:
     def scan(self, message):
         if any(message.range_min <= value <= message.range_max for value in message.ranges):
             self.scan_time = time.monotonic()
+
+    def raw_scan(self, message):
+        with self.lock:
+            self.raw_scans.append((time.monotonic(), message))
+
+    def scan_snapshot(self):
+        # Release the navigation lock before querying transforms or projecting points.
+        with self.lock:
+            samples = tuple(self.raw_scans)
+            initialized = self.initial_sent
+        now = time.monotonic()
+        fresh = [(received, scan) for received, scan in samples if now - received <= 0.6]
+        if not fresh:
+            return {"state": "waiting", "points": [], "pose": None}
+        _, scan = fresh[-1]
+        pose = None
+        if initialized is not None:
+            for received, candidate in reversed(fresh):
+                stamp = Time.from_msg(candidate.header.stamp)
+                if received < initialized or stamp.nanoseconds == 0:
+                    continue
+                try:
+                    frame = self.tf.lookup_transform("map", "base_link", stamp).transform
+                except TransformException:
+                    continue
+                pose = planar_pose(frame.translation, frame.rotation)
+                if pose is not None:
+                    scan = candidate
+                    break
+        try:
+            sensor = self.tf.lookup_transform("base_link", scan.header.frame_id, Time()).transform
+        except TransformException:
+            return {"state": "mounting", "points": [], "pose": None}
+        mounting = planar_pose(sensor.translation, sensor.rotation)
+        if mounting is None or not all(map(math.isfinite, (scan.angle_min, scan.angle_increment))):
+            return {"state": "mounting", "points": [], "pose": None}
+        return {"state": "live", "points": scan_points(scan, mounting), "pose": pose}
 
     def odom(self, message):
         if planar_pose(message.pose.pose.position, message.pose.pose.orientation):

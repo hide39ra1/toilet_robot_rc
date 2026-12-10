@@ -34,6 +34,12 @@ class DriveControls:
             state["path"] = [self.store.cell_pose(x, y, 0) for x, y in state["path"]]
             return state
 
+    def scan(self):
+        state = self.live.scan_snapshot()
+        if state["pose"] is not None:
+            state["pose"] = self.store.cell_pose(*state["pose"])
+        return state
+
     def change(self, endpoint, data):
         with self.lock:
             if endpoint == "/api/stop":
@@ -90,7 +96,7 @@ def main():
             store = MapStore.open_saved(source)
             live = LiveNavigation(args, store.map_path)
             app = DriveControls(store, live)
-            server = cleanup.enter_context(make_server(app, args.port, "drive", app.status))
+            server = cleanup.enter_context(make_server(app, args.port, "drive", app.status, app.scan))
             cleanup.enter_context(live)
             print(f"地点指定走行 http://127.0.0.1:{args.port}  読み込んだ地図: {store.map_path}", flush=True)
             print(f"Nav2ログ: {store.map_path.with_name('navigation.log')}", flush=True)
