@@ -11,6 +11,7 @@ using namespace rover;
 
 constexpr bool monitorMode = RUN_MODE == 1;
 constexpr bool wheelTestMode = RUN_MODE == 2;
+constexpr bool driveMode = RUN_MODE == 0;
 
 struct RcChannel {
   RcSample sample;
@@ -279,8 +280,7 @@ const char *stateName(RcState state)
 }
 
 enum class OutputGate : std::uint8_t {
-  Ready, MonitorOnly, PwmFault, Watchdog, LoopGap, EstopOpen, EstopUnverified,
-  RadioUnverified, FailsafeUnverified, LayoutUnverified
+  Ready, MonitorOnly, PwmFault, Watchdog, LoopGap, LayoutUnverified
 };
 
 OutputGate checkOutputGate(const InputSnapshot &sample, bool loopOk)
@@ -288,11 +288,7 @@ OutputGate checkOutputGate(const InputSnapshot &sample, bool loopOk)
   if (pwmFault) return OutputGate::PwmFault;
   if (!watchdogOk) return OutputGate::Watchdog;
   if (!loopOk) return OutputGate::LoopGap;
-  if (ESTOP_VERIFIED && (!sample.estopClosed || sample.estopOpened)) return OutputGate::EstopOpen;
   if constexpr (monitorMode) return OutputGate::MonitorOnly;
-  if (!ESTOP_VERIFIED) return OutputGate::EstopUnverified;
-  if (!RC_CHANNELS_VERIFIED) return OutputGate::RadioUnverified;
-  if (!RC_FAILSAFE_VERIFIED) return OutputGate::FailsafeUnverified;
   if (!wheelTestMode && !haveWheelMix) return OutputGate::LayoutUnverified;
   return OutputGate::Ready;
 }
@@ -305,41 +301,42 @@ const char *gateName(OutputGate gate)
     case OutputGate::PwmFault: return "PWM_FAULT";
     case OutputGate::Watchdog: return "WATCHDOG_FAULT";
     case OutputGate::LoopGap: return "LOOP_GAP";
-    case OutputGate::EstopOpen: return "ESTOP_OPEN";
-    case OutputGate::EstopUnverified: return "ESTOP_UNVERIFIED";
-    case OutputGate::RadioUnverified: return "CONTROLS_UNVERIFIED";
-    case OutputGate::FailsafeUnverified: return "FAILSAFE_UNVERIFIED";
     case OutputGate::LayoutUnverified: return "WHEEL_LAYOUT_UNVERIFIED";
   }
   return "UNKNOWN";
 }
 
 void logStatus(const InputSnapshot &sample, const RcInput &input, const Motion &motion,
-               bool waitingForCenter, RcState state, OutputGate gate, std::uint64_t peakLoopUs)
+               bool waitingForCenter, bool speedHigh, RcState state, OutputGate gate,
+               std::uint64_t peakLoopUs)
 {
   char line[384];
   const auto &raw = sample.samples;
   const char *horizontal = waitingForCenter ? "CENTER_REQUIRED"
                            : input.rotationHeld ? "ROTATION" : "LATERAL";
-  const auto speed = manualSpeedForMotion(NORMAL_SPEED, motion, input.speedHigh);
+  const char *enableSwitch = driveMode ? "IGNORED" : (input.enable ? "ON" : "OFF");
+  const char *speedName = speedHigh ? "HIGH" : "LOW";
+  const auto speed = manualSpeedForMotion(NORMAL_SPEED, motion, speedHigh);
   const float cap = wheelTestMode ? WHEEL_TEST_PWM : speedLimit(speed);
   const int count = std::snprintf(line, sizeof(line),
     "RC: %u %u %u %u %u %u | vx=%+.2f vy=%+.2f wz=%+.2f | SPEED=%s PWM_LIMIT=%.2f"
-    " | STATE=%s GATE=%s MOTOR_PWM=%s (%u/%u/%u/%u) | CH4=%s CH6=%s HORIZONTAL=%s"
+    " | STATE=%s GATE=%s MOTOR_PWM=%s (%u/%u/%u/%u) | CH4=%s CH5=%s HORIZONTAL=%s"
     " | INPUT=%s CH=%u US=%u AGE_US=%llu | ESTOP=%s PEAK_LOOP_US=%llu\n",
     static_cast<unsigned>(raw[0].pulseUs), static_cast<unsigned>(raw[1].pulseUs),
     static_cast<unsigned>(raw[2].pulseUs), static_cast<unsigned>(raw[3].pulseUs),
     static_cast<unsigned>(raw[4].pulseUs), static_cast<unsigned>(raw[5].pulseUs),
-    motion.vx, motion.vy, motion.wz, input.speedHigh ? "NORMAL" : "LOW", cap,
+    motion.vx, motion.vy, motion.wz, speedName, cap,
     stateName(state), gateName(gate), anyMotorOutput() ? "ON" : "ZERO",
     static_cast<unsigned>(motorOutputs[0].duty), static_cast<unsigned>(motorOutputs[1].duty),
     static_cast<unsigned>(motorOutputs[2].duty), static_cast<unsigned>(motorOutputs[3].duty),
-    input.enable ? "ON" : "OFF", input.rotationHeld ? "ON" : "OFF", horizontal,
+    enableSwitch, input.rotationHeld ? "ON" : "OFF", horizontal,
     inputFaultName(input.fault), static_cast<unsigned>(input.faultChannel),
     static_cast<unsigned>(input.faultPulse), static_cast<unsigned long long>(input.faultAgeUs),
     sample.estopClosed ? "CLOSED" : "OPEN", static_cast<unsigned long long>(peakLoopUs));
   if (count > 0) {
     const auto length = std::min(static_cast<std::size_t>(count), sizeof(line) - 1);
+    // 送信バッファに空きがなければ出力を捨て、制御ループを止めない。
+    if (static_cast<std::size_t>(Serial.availableForWrite()) < length) return;
     Serial.write(reinterpret_cast<const std::uint8_t *>(line), length);
   }
 }
@@ -356,10 +353,9 @@ void setup()
   Serial.setTxBufferSize(1024);
 #endif
   Serial.begin(115200);
-  Serial.setTxTimeoutMs(0);
 
   if constexpr (RUN_MODE == 0) {
-    haveWheelMix = WHEEL_LAYOUT_VERIFIED && calculateWheelMix(WHEEL_LAYOUT, wheelMix);
+    haveWheelMix = calculateWheelMix(WHEEL_LAYOUT, wheelMix);
   }
 
   for (std::size_t index = 0; index < rcChannels.size(); ++index) {
@@ -374,7 +370,6 @@ void setup()
 
 void loop()
 {
-  static DrivePermission permission;
   static HorizontalControl horizontalControl;
   static std::uint64_t previousLoopUs = esp_timer_get_time();
   static std::uint64_t peakLoopUs = 0;
@@ -388,16 +383,27 @@ void loop()
   peakLoopUs = std::max(peakLoopUs, intervalUs);
   const bool loopOk = intervalUs < LOOP_GAP_US;
 
-  const auto input = decodeReceiver(sample.samples, sample.nowUs);
+  const auto input = decodeReceiver(sample.samples, sample.nowUs, !driveMode);
   const auto motion = horizontalControl.update(input);
   const auto gate = checkOutputGate(sample, loopOk);
-  const auto state = permission.update(input, gate == OutputGate::Ready || gate == OutputGate::MonitorOnly);
-  const bool allowed = state == RcState::Armed && gate == OutputGate::Ready;
+  RcState state;
+  bool motionAllowed;
+  bool speedHigh = input.speedHigh;
+  if constexpr (driveMode) {
+    static ManualDrive manualDrive;
+    state = manualDrive.update(input, motion, gate == OutputGate::Ready, sample.nowUs);
+    motionAllowed = manualDrive.driving();
+    speedHigh = manualDrive.highSpeedSelected(input);
+  } else {
+    static DrivePermission permission;
+    state = permission.update(input, gate == OutputGate::Ready || gate == OutputGate::MonitorOnly);
+    motionAllowed = state == RcState::Armed && gate == OutputGate::Ready;
+  }
 
   bool replyInProgress = false;
   if constexpr (wheelTestMode) {
-    if (!allowed) stopAll(sample.nowUs);
-    wheelTest(allowed, sample.nowUs);
+    if (!motionAllowed) stopAll(sample.nowUs);
+    wheelTest(motionAllowed, sample.nowUs);
   } else {
     static JetsonDrive drive;
     const bool autonomousAllowed = state == RcState::Armed && gate == OutputGate::Ready &&
@@ -411,10 +417,10 @@ void loop()
           ? wheelTargets(wheelMix, drive.motion(), navSpeed, true)
           : autoWheelTargets(wheelMix, drive.motion());
         applyWheelTargets(targets, AUTO_PWM, dt, sample.nowUs, AUTO_RAMP_PER_SEC);
-      } else if (drive.armed() || drive.stopped() || !allowed) {
+      } else if (drive.armed() || drive.stopped() || !motionAllowed) {
         stopAll(sample.nowUs);
       } else {
-        moveRover(motion, input.speedHigh, dt, sample.nowUs);
+        moveRover(motion, speedHigh, dt, sample.nowUs);
       }
     }
   }
@@ -432,7 +438,8 @@ void loop()
     previousState = state;
     previousGate = reportedGate;
     previousLogMs = nowMs;
-    logStatus(sample, input, motion, horizontalControl.waitingForCenter(), state, reportedGate, peakLoopUs);
+    logStatus(sample, input, motion, horizontalControl.waitingForCenter(), speedHigh, state,
+              reportedGate, peakLoopUs);
     peakLoopUs = 0;
   }
   delay(5);

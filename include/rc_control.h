@@ -35,10 +35,12 @@ struct RcInput {
   std::uint64_t enableSampleUs = 0;
   bool freshForArm = false;
 
-  bool neutral() const
+  bool sticksCentered() const
   {
-    return forward == 0.0f && horizontal == 0.0f && !rotationHeld;
+    return forward == 0.0f && horizontal == 0.0f;
   }
+
+  bool neutral() const { return sticksCentered() && !rotationHeld; }
 };
 
 inline bool inRange(std::uint16_t value, std::uint16_t low, std::uint16_t high)
@@ -64,7 +66,7 @@ inline float decodeAxis(std::uint16_t pulse, const AxisCalibration &axis)
   return axis.reversed ? -limited : limited;
 }
 
-inline RcInput decodeReceiver(const RcSamples &samples, std::uint64_t nowUs)
+inline RcInput decodeReceiver(const RcSamples &samples, std::uint64_t nowUs, bool useEnableSwitch = true)
 {
   RcInput input;
   input.freshForArm = true;
@@ -77,9 +79,10 @@ inline RcInput decodeReceiver(const RcSamples &samples, std::uint64_t nowUs)
     return input;
   };
 
-  // CH5 は予備。パルスはログに残し、走行の成立条件には含めない。
-  constexpr std::array<std::size_t, 5> driveChannels{{0, 1, 2, 3, 5}};
+  // CH6 は予備。パルスはログに残し、走行の成立条件には含めない。
+  constexpr std::array<std::size_t, 5> driveChannels{{0, 1, 2, 3, 4}};
   for (const auto index : driveChannels) {
+    if (!useEnableSwitch && index == 3) continue;
     const auto &sample = samples[index];
     if (!sample.seen) return setFault(InputFault::Missing, index);
     if (nowUs - sample.timeUs >= RC_TIMEOUT_US) return setFault(InputFault::Stale, index);
@@ -95,6 +98,7 @@ inline RcInput decodeReceiver(const RcSamples &samples, std::uint64_t nowUs)
   }
 
   for (const auto index : driveChannels) {
+    if (!useEnableSwitch && index == 3) continue;
     if (!inRange(samples[index].pulseUs, RC_PULSE_MIN_US, RC_PULSE_MAX_US)) {
       return setFault(InputFault::PulseRange, index);
     }
@@ -104,9 +108,11 @@ inline RcInput decodeReceiver(const RcSamples &samples, std::uint64_t nowUs)
   }
 
   input.speedHigh = readSwitch(samples[2].pulseUs) == Switch::On;
-  input.enable = readSwitch(samples[3].pulseUs) == Switch::On;
-  input.rotationHeld = readSwitch(samples[5].pulseUs) == Switch::On;
-  input.enableSampleUs = samples[3].timeUs;
+  if (useEnableSwitch) {
+    input.enable = readSwitch(samples[3].pulseUs) == Switch::On;
+    input.enableSampleUs = samples[3].timeUs;
+  }
+  input.rotationHeld = readSwitch(samples[4].pulseUs) == Switch::On;
   input.forward = decodeAxis(ch2, CH2_AXIS);
   input.horizontal = decodeAxis(samples[0].pulseUs, CH1_AXIS);
   return input;
@@ -122,7 +128,7 @@ public:
       return {};
     }
 
-    // 旋回中にCH6を離した場合、残っているCH1の入力で横移動しない。
+    // 旋回中にCH5をOFFにした場合、残っているCH1の入力で横移動しない。
     if (input.horizontal == 0.0f) {
       waitingForCenter_ = false;
     } else if (rotationWasHeld_ && !input.rotationHeld) {

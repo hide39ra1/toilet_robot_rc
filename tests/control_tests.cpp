@@ -41,38 +41,38 @@ void testReceiver()
   auto input = decodeReceiver(missing, 1000);
   assert(input.fault == InputFault::Missing && input.faultChannel == 1);
   auto samples = frame(1000);
-  samples[5].seen = false;
+  samples[4].seen = false;
   input = decodeReceiver(samples, 1000);
-  assert(input.fault == InputFault::Missing && input.faultChannel == 6);
+  assert(input.fault == InputFault::Missing && input.faultChannel == 5);
   samples = frame(1000);
-  samples[5].timeUs = 0;
+  samples[4].timeUs = 0;
   for (auto &sample : samples) {
     if (sample.timeUs != 0) sample.timeUs = RC_TIMEOUT_US;
   }
   input = decodeReceiver(samples, RC_TIMEOUT_US);
-  assert(input.fault == InputFault::Stale && input.faultChannel == 6 &&
+  assert(input.fault == InputFault::Stale && input.faultChannel == 5 &&
          input.faultAgeUs == RC_TIMEOUT_US);
   samples = frame(1000);
-  samples[4].seen = false;
+  samples[5].seen = false;
   assert(decodeReceiver(samples, 1000).fault == InputFault::None);
-  assert(decodeReceiver(frame(1000, 1500, 1500, 1000, 1000, 1500), 1000).neutral());
+  assert(decodeReceiver(frame(1000, 1500, 1500, 1000, 1000, 1000, 1500), 1000).neutral());
 
-  input = decodeReceiver(frame(1000, 1500, 1000, 1000, 2000), 1000);
+  input = decodeReceiver(frame(1000, 1500, CH2_FAILSAFE_MIN_US, 1000, 2000), 1000);
   assert(input.fault == InputFault::FailsafeCh2 && input.faultChannel == 2);
-  assert(decodeReceiver(frame(1000, 1500, 1060), 1000).fault == InputFault::Ch2Range);
+  assert(decodeReceiver(frame(1000, 1500, CH2_VALID_MAX_US + 1), 1000).fault == InputFault::Ch2Range);
   assert(decodeReceiver(frame(1000, 1500, CH2_VALID_MIN_US), 1000).fault == InputFault::None);
   assert(decodeReceiver(frame(1000, 1500, CH2_VALID_MAX_US), 1000).fault == InputFault::None);
   input = decodeReceiver(frame(1000, 1500, 1500, 1500), 1000);
   assert(input.fault == InputFault::SwitchRange && input.faultChannel == 3);
   input = decodeReceiver(frame(1000, 1500, 1500, 1000, 1500), 1000);
   assert(input.fault == InputFault::SwitchRange && input.faultChannel == 4);
-  input = decodeReceiver(frame(1000, 1500, 1500, 1000, 1000, 1000, 2200), 1000);
-  assert(input.fault == InputFault::PulseRange && input.faultChannel == 6);
+  input = decodeReceiver(frame(1000, 1500, 1500, 1000, 1000, RC_PULSE_MAX_US + 1), 1000);
+  assert(input.fault == InputFault::PulseRange && input.faultChannel == 5);
   assert(readSwitch(1300) == Switch::Off && readSwitch(1700) == Switch::On);
   assert(readSwitch(1301) == Switch::Invalid && readSwitch(1699) == Switch::Invalid);
 
-  const auto released = decodeReceiver(frame(1000, 1500, 1500, 1000, 2000, 2000, 1000), 1000);
-  const auto held = decodeReceiver(frame(1000, 1500, 1500, 2000, 2000, 1000, 2000), 1000);
+  const auto released = decodeReceiver(frame(1000, 1500, 1500, 1000, 2000, 1000, 2000), 1000);
+  const auto held = decodeReceiver(frame(1000, 1500, 1500, 2000, 2000, 2000, 1000), 1000);
   assert(released.enable && !released.rotationHeld && released.neutral() && !released.speedHigh);
   assert(held.enable && held.rotationHeld && !held.neutral() && held.speedHigh);
   assert(decodeReceiver(frame(1000, 2000, 1900), 1000).forward == 1.0f);
@@ -82,8 +82,8 @@ void testReceiver()
 void testHorizontalControl()
 {
   HorizontalControl control;
-  const auto move = [&](std::uint16_t ch1, std::uint16_t ch6, std::uint16_t ch2 = 1500) {
-    return control.update(decodeReceiver(frame(1000, ch1, ch2, 1000, 2000, 2000, ch6), 1000));
+  const auto move = [&](std::uint16_t ch1, std::uint16_t ch5, std::uint16_t ch2 = 1500) {
+    return control.update(decodeReceiver(frame(1000, ch1, ch2, 1000, 2000, ch5, 2000), 1000));
   };
 
   const auto slideRight = move(2000, 1000, 1900);
@@ -131,12 +131,12 @@ void testPermission()
   assert(step(permission, 900000, 2000) == RcState::WaitArm);
 
   arm(permission, 1000000);
-  assert(step(permission, 1220500, 2000, 1500, 2000) == RcState::Armed);
+  assert(step(permission, 1220500, 2000, 1500, 1000, 2000) == RcState::Armed);
   assert(step(permission, 1221000, 2000, 1500, 1000, 1000, false) == RcState::Interlock);
   assert(step(permission, 1300000, 2000) == RcState::WaitArm);
   arm(permission, 1400000);
 
-  const auto lost = decodeReceiver(frame(1630000, 1500, 1000, 1000, 2000), 1630000);
+  const auto lost = decodeReceiver(frame(1630000, 1500, CH2_FAILSAFE_MIN_US, 1000, 2000), 1630000);
   assert(permission.update(lost, true) == RcState::InputFault);
   assert(step(permission, 1700000, 2000) == RcState::WaitArm);
   arm(permission, 1800000);
@@ -194,6 +194,14 @@ void testWheelOutput()
       assert(std::abs(combined[wheel]) <= speedLimit(speed) + 1e-6f);
     }
   }
+  const auto driveForward = wheelTargets(mix, {1, 0, 0}, NORMAL_SPEED);
+  const auto driveSideways = wheelTargets(mix, {0, 1, 0}, NORMAL_SPEED);
+  const auto driveRotation = wheelTargets(mix, {0, 0, 1}, NORMAL_SPEED);
+  for (std::size_t wheel = 0; wheel < MOTOR_COUNT; ++wheel) {
+    assert(std::abs(std::abs(driveForward[wheel]) - NORMAL_SPEED.forward / std::sqrt(2.0f)) < 1e-6f);
+    assert(std::abs(std::abs(driveSideways[wheel]) - NORMAL_SPEED.sideways / std::sqrt(2.0f)) < 1e-6f);
+    assert(std::abs(std::abs(driveRotation[wheel]) - NORMAL_SPEED.rotation) < 1e-6f);
+  }
 
   WheelRamp ramp;
   assert(ramp.update(0.18f, 0.18f, 0.10f, 1000) == 0.18f);
@@ -208,6 +216,86 @@ void testWheelOutput()
   assert(ramp.update(0.10f, 0.10f, 0.001f, 501000) <= 0.10f);
 }
 
+void testManualDrive()
+{
+  HorizontalControl horizontalControl;
+  ManualDrive trial;
+  const auto apply = [&](std::uint64_t time, std::uint16_t ch2, std::uint16_t ch4 = 996,
+                         bool interlocksOk = true, std::uint16_t ch1 = 1500,
+                         std::uint16_t ch5 = 1000) {
+    auto samples = frame(time, ch1, ch2, 996, ch4, ch5);
+    if (ch4 == 0) samples[3].seen = false;
+    const auto input = decodeReceiver(samples, time, false);
+    return trial.update(input, horizontalControl.update(input), interlocksOk, time);
+  };
+
+  assert(apply(0, 1700) == RcState::WaitArm && !trial.driving());
+  assert(apply(10000, 1529) == RcState::WaitArm && !trial.driving());
+  assert(apply(10000 + ARM_STABLE_US - 1, 1529, 1500) == RcState::WaitArm && !trial.driving());
+  assert(apply(10000 + ARM_STABLE_US, 1529, 0) == RcState::Armed && !trial.driving());
+
+  constexpr std::uint64_t startUs = 120000;
+  assert(apply(startUs, 1700, 996) == RcState::Armed && trial.driving());
+  assert(apply(startUs + 10000, 1700, 1994) == RcState::Armed && trial.driving());
+  assert(apply(startUs + 20000, 1700, 1500) == RcState::Armed && trial.driving());
+  assert(apply(startUs + 300000, 1700, 0) == RcState::Armed && trial.driving());
+  assert(apply(600000, 1700) == RcState::Armed && trial.driving());
+  assert(apply(605000, 1529) == RcState::Armed && !trial.driving());
+
+  assert(apply(610000, 1300) == RcState::Armed && trial.driving());
+  assert(apply(615000, 1529) == RcState::Armed && !trial.driving());
+  assert(apply(620000, 1700) == RcState::Armed && trial.driving());
+  assert(apply(625000, 1529) == RcState::Armed && !trial.driving());
+
+  assert(apply(800000, 1529, 996, true, 1500, 2000) == RcState::Armed && !trial.driving());
+  assert(apply(920000, 1529, 996, true, 1750, 2000) == RcState::Armed && trial.driving());
+  assert(apply(940000, 1529, 996, true, 1750, 1000) == RcState::WaitArm && !trial.driving());
+  assert(apply(1060000, 1529, 996, true, 1750, 1000) == RcState::WaitArm && !trial.driving());
+
+  assert(apply(1100000, 1529) == RcState::WaitArm && !trial.driving());
+  assert(apply(1100000 + ARM_STABLE_US, 1529) == RcState::Armed && !trial.driving());
+  assert(apply(1220000, 1300) == RcState::Armed && trial.driving());
+  assert(apply(1240000, CH2_FAILSAFE_MIN_US) == RcState::InputFault && !trial.driving());
+  assert(apply(1260000, 1300) == RcState::WaitArm && !trial.driving());
+
+  assert(apply(1300000, 1529) == RcState::WaitArm && !trial.driving());
+  assert(apply(1300000 + ARM_STABLE_US, 1529) == RcState::Armed && !trial.driving());
+  assert(apply(1420000, 1300) == RcState::Armed && trial.driving());
+  assert(apply(1440000, 1300, 996, false) == RcState::Interlock && !trial.driving());
+  assert(apply(1460000, 1300) == RcState::WaitArm && !trial.driving());
+
+  constexpr std::uint64_t centeredUs = 1500000;
+  assert(apply(centeredUs, 1529) == RcState::WaitArm && !trial.driving());
+  assert(apply(centeredUs + ARM_STABLE_US, 1529) == RcState::Armed && !trial.driving());
+  assert(apply(1620000, 1700) == RcState::Armed && trial.driving());
+  assert(apply(6620000, 1700) == RcState::Armed && trial.driving());
+  assert(apply(6640000, 1529) == RcState::Armed && !trial.driving());
+}
+
+void testManualDriveSpeed()
+{
+  ManualDrive trial;
+  HorizontalControl horizontalControl;
+  const auto update = [&](std::uint64_t time, std::uint16_t ch3, std::uint16_t ch2 = 1500) {
+    const auto input = decodeReceiver(frame(time, 1500, ch2, ch3), time, false);
+    trial.update(input, horizontalControl.update(input), true, time);
+    return trial.highSpeedSelected(input);
+  };
+
+  assert(!update(0, 1994));
+  assert(!update(ARM_STABLE_US, 1994));
+  assert(!update(ARM_STABLE_US + 1000, 1500));
+  assert(!update(ARM_STABLE_US + 2000, 1994));
+  assert(!update(ARM_STABLE_US + 3000, 996));
+  constexpr auto startUs = 2 * ARM_STABLE_US + 10000;
+  assert(update(startUs - 1000, 1994));
+  assert(update(startUs, 1700, 1700) && trial.driving());
+  assert(update(startUs + 300000, 1994, 1700) && trial.driving());
+  assert(update(startUs + 5000000, 1994, 1700) && trial.driving());
+  assert(!update(startUs + 5010000, 996, 1700) && trial.driving());
+  assert(!update(startUs + 5020000, 996) && !trial.driving());
+}
+
 }  // namespace
 
 int main()
@@ -217,5 +305,7 @@ int main()
   testPermission();
   testWheelConsole();
   testWheelOutput();
+  testManualDrive();
+  testManualDriveSpeed();
   std::puts("RC decoding, arming, stops, console commands and wheel output tests passed.");
 }

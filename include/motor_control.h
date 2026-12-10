@@ -90,6 +90,54 @@ inline WheelValues wheelTargets(const WheelMix &mix, const Motion &motion, const
   return result;
 }
 
+class ManualDrive {
+public:
+  RcState update(const RcInput &input, const Motion &motion, bool interlocksOk, std::uint64_t nowUs)
+  {
+    if (input.fault != InputFault::None) return waitForCenter(RcState::InputFault);
+    if (!interlocksOk) return waitForCenter(RcState::Interlock);
+    // 起動時にCH3がONでも、最初にOFFを受信するまでは低出力を使う。
+    if (input.freshForArm && !input.speedHigh) seenLowSpeed_ = true;
+
+    const bool requested = motion.vx != 0.0f || motion.vy != 0.0f || motion.wz != 0.0f;
+    if (phase_ == Phase::Running) {
+      if (requested) return RcState::Armed;
+      // 正常な中立では出力を止め、走行許可は維持する。
+      phase_ = input.sticksCentered() ? Phase::Ready : Phase::WaitingForCenter;
+    }
+    if (phase_ == Phase::Ready && input.freshForArm) {
+      if (requested) phase_ = Phase::Running;
+      return RcState::Armed;
+    }
+
+    // 起動時や走行許可を失ったあとは、入力が中央で安定するまで待つ。
+    if (!input.freshForArm || !input.sticksCentered()) return waitForCenter(RcState::WaitArm);
+    if (phase_ != Phase::Centering) {
+      centeredSinceUs_ = nowUs;
+      phase_ = Phase::Centering;
+    }
+    if (nowUs - centeredSinceUs_ < ARM_STABLE_US) return RcState::WaitArm;
+    phase_ = Phase::Ready;
+    return RcState::Armed;
+  }
+
+  bool driving() const { return phase_ == Phase::Running; }
+  bool highSpeedSelected(const RcInput &input) const { return seenLowSpeed_ && input.speedHigh; }
+
+private:
+  enum class Phase : std::uint8_t { WaitingForCenter, Centering, Ready, Running };
+
+  RcState waitForCenter(RcState state)
+  {
+    phase_ = Phase::WaitingForCenter;
+    return state;
+  }
+
+  Phase phase_ = Phase::WaitingForCenter;
+  bool seenLowSpeed_ = false;
+  std::uint64_t centeredSinceUs_ = 0;
+};
+
 class WheelRamp {
 public:
   void stop(std::uint64_t nowUs)
@@ -112,6 +160,7 @@ public:
       next = output_ + std::clamp(target - output_, -maxChange, maxChange);
     }
     next = std::clamp(next, -cap, cap);
+
     if (next == 0.0f) {
       stop(nowUs);
     } else {

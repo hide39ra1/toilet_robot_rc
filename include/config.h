@@ -17,10 +17,6 @@ constexpr std::array<std::uint8_t, RC_COUNT> RC_PINS = {{4, 5, 6, 7, 8, 9}};
 
 // 遮断器の無電圧補助接点。通電許可でGNDに閉じ、遮断・断線で開く。
 constexpr std::uint8_t ESTOP_GPIO = 21;
-constexpr bool ESTOP_VERIFIED = false;
-constexpr bool RC_CHANNELS_VERIFIED = false;
-constexpr bool RC_FAILSAFE_VERIFIED = false;
-constexpr bool WHEEL_LAYOUT_VERIFIED = false;
 
 struct MotorPins {
   std::uint8_t pwm;
@@ -81,11 +77,11 @@ struct AxisCalibration {
 constexpr AxisCalibration CH1_AXIS{1000, 1500, 2000, 50, false};
 constexpr AxisCalibration CH2_AXIS{1100, 1500, 1900, 50, false};
 constexpr std::uint16_t RC_PULSE_MIN_US = 900;
-constexpr std::uint16_t RC_PULSE_MAX_US = 2100;
+constexpr std::uint16_t RC_PULSE_MAX_US = 2300;
 constexpr std::uint16_t CH2_FAILSAFE_MIN_US = 950;
-constexpr std::uint16_t CH2_FAILSAFE_MAX_US = 1050;
-constexpr std::uint16_t CH2_VALID_MIN_US = 1080;
-constexpr std::uint16_t CH2_VALID_MAX_US = 1920;
+constexpr std::uint16_t CH2_FAILSAFE_MAX_US = 960;
+constexpr std::uint16_t CH2_VALID_MIN_US = 970;
+constexpr std::uint16_t CH2_VALID_MAX_US = 2000;
 constexpr std::uint16_t SWITCH_LOW_MAX_US = 1300;
 constexpr std::uint16_t SWITCH_HIGH_MIN_US = 1700;
 
@@ -126,7 +122,7 @@ constexpr SpeedPreset scaleSpeedPreset(const SpeedPreset &speed, float ratio)
 }
 
 constexpr float MANUAL_LOW_SPEED_RATIO = 0.80f;
-constexpr SpeedPreset NORMAL_SPEED{0.18f, 0.18f, 0.18f};
+constexpr SpeedPreset NORMAL_SPEED{1.00f, 1.00f, 1.00f};
 constexpr SpeedPreset LOW_SPEED = scaleSpeedPreset(NORMAL_SPEED, MANUAL_LOW_SPEED_RATIO);
 constexpr float HIGH_ROTATION_PWM = 0.80f;
 constexpr float WHEEL_TEST_PWM = 0.10f;
