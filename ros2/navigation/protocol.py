@@ -4,6 +4,7 @@ import math
 
 
 ESP32 = "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5CF9123336-if00"
+NAV_MAX_PWM = 1.0
 
 
 def drive_command(velocity, limits, min_pwm=0.0):
@@ -15,9 +16,15 @@ def drive_command(velocity, limits, min_pwm=0.0):
     axes = [max(-1.0, min(1.0, axis)) for axis in axes]
     total = sum(map(abs, axes))
     if total < 0.01:
-        axes = [0.0, 0.0, 0.0]
-    elif total < min_pwm / 0.80:
-        # In this X layout the largest wheel target is the sum of the axis magnitudes.
-        axes = [axis * (min_pwm / 0.80) / total for axis in axes]
-    x, y, yaw = (round(1000 * axis) for axis in axes)
+        return b"NAV DRIVE 0 0 0\n"
+    # In this X layout the largest wheel target is the sum of the axis magnitudes.
+    floor = min_pwm / NAV_MAX_PWM
+    if total < floor:
+        axes = [axis * floor / total for axis in axes]
+    units = [round(1000 * axis) for axis in axes]
+    shortfall = round(1000 * floor) - sum(map(abs, units))
+    if shortfall > 0:
+        peak_axis = max(range(len(axes)), key=lambda index: abs(axes[index]))
+        units[peak_axis] += shortfall if axes[peak_axis] > 0 else -shortfall
+    x, y, yaw = units
     return f"NAV DRIVE {x} {y} {yaw}\n".encode("ascii")

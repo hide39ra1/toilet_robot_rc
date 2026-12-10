@@ -9,15 +9,32 @@ namespace rover {
 
 constexpr float AUTO_PWM = 0.80f;
 constexpr float AUTO_RAMP_PER_SEC = AUTO_PWM / 0.10f;
+constexpr float NAV_PWM = 1.00f;
+constexpr float NAV_RAMP_PER_SEC = NAV_PWM / 0.10f;
 constexpr std::uint64_t AUTO_TIMEOUT_US = 300000;
+
+inline void setPeakWheelOutput(WheelValues &targets, float limit)
+{
+  float peak = 0.0f;
+  for (const float target : targets) peak = std::max(peak, std::abs(target));
+  if (peak > 0.0f) {
+    for (auto &target : targets) target = target / peak * limit;
+  }
+}
 
 inline WheelValues autoWheelTargets(const WheelMix &mix, const Motion &motion)
 {
   auto targets = wheelTargets(mix, motion, {1.0f, 1.0f, 1.0f});
-  float peak = 0.0f;
-  for (const float target : targets) peak = std::max(peak, std::abs(target));
-  if (peak > 0.0f) {
-    for (auto &target : targets) target *= AUTO_PWM / peak;
+  setPeakWheelOutput(targets, AUTO_PWM);
+  return targets;
+}
+
+inline WheelValues navigationWheelTargets(const WheelMix &mix, const Motion &motion)
+{
+  auto targets = wheelTargets(mix, motion, {NAV_PWM, NAV_PWM, NAV_PWM}, true);
+  // The serial command uses steps of 0.001. Normalize at full scale despite float rounding.
+  if (std::abs(motion.vx) + std::abs(motion.vy) + std::abs(motion.wz) >= 0.9999f) {
+    setPeakWheelOutput(targets, NAV_PWM);
   }
   return targets;
 }

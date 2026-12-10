@@ -411,12 +411,12 @@ void loop()
     replyInProgress = serviceJetson(drive, autonomousAllowed, sample.nowUs);
     if constexpr (!monitorMode) {
       const float dt = std::min(static_cast<float>(intervalUs) * 1e-6f, 0.05f);
-      if (drive.driving()) {
-        constexpr SpeedPreset navSpeed{AUTO_PWM, AUTO_PWM, AUTO_PWM};
-        const auto targets = drive.navigating()
-          ? wheelTargets(wheelMix, drive.motion(), navSpeed, true)
-          : autoWheelTargets(wheelMix, drive.motion());
-        applyWheelTargets(targets, AUTO_PWM, dt, sample.nowUs, AUTO_RAMP_PER_SEC);
+      if (drive.driving() && drive.navigating()) {
+        applyWheelTargets(navigationWheelTargets(wheelMix, drive.motion()),
+                          NAV_PWM, dt, sample.nowUs, NAV_RAMP_PER_SEC);
+      } else if (drive.driving()) {
+        applyWheelTargets(autoWheelTargets(wheelMix, drive.motion()),
+                          AUTO_PWM, dt, sample.nowUs, AUTO_RAMP_PER_SEC);
       } else if (drive.armed() || drive.stopped() || !motionAllowed) {
         stopAll(sample.nowUs);
       } else {

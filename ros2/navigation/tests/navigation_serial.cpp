@@ -19,6 +19,20 @@ static std::string_view send(JetsonDrive &drive, std::string_view line, std::uin
 
 int main()
 {
+  WheelMix mix{};
+  assert(calculateWheelMix(WHEEL_LAYOUT, mix));
+  for (const auto &motion : {Motion{1, 0, 0}, Motion{0, -1, 0}, Motion{0, 0, 1},
+                             Motion{.334f, -.333f, .333f}}) {
+    const auto targets = navigationWheelTargets(mix, motion);
+    float peak = 0.0f;
+    for (const auto target : targets) peak = std::max(peak, std::abs(target));
+    assert(peak == 1.0f);
+  }
+  const auto lowTargets = navigationWheelTargets(mix, {.5f, 0, 0});
+  for (const auto target : lowTargets) assert(std::abs(target) == .5f);
+  const auto stoppedTargets = navigationWheelTargets(mix, {});
+  for (const auto target : stoppedTargets) assert(target == 0.0f);
+
   JetsonDrive drive;
   assert(send(drive, "NAV ARM\n", 1000, false) == "\nAUTO DENIED\n");
   assert(send(drive, "NAV ARM\n", 2000) == "\nAUTO ARMED\n");
@@ -41,7 +55,11 @@ int main()
   send(drive, "NAV ARM\n", 312000);
   send(drive, "NAV DRIVE 1000 0 0\n", 313000, false);
   assert(drive.stopped() && !drive.armed());
-  send(drive, "AUTO ARM\n", 314000);
+  send(drive, "NAV DRIVE 1000 0 0\n", 314000);
+  assert(!drive.driving() && !drive.armed());
+  assert(send(drive, "NAV ARM\n", 314500) == "\nAUTO ARMED\n");
+  send(drive, "AUTO STOP\n", 314600);
+  send(drive, "AUTO ARM\n", 314700);
   send(drive, "AUTO DRIVE 0 0\n", 315000);
   assert(drive.driving() && !drive.navigating());
   send(drive, "AUTO STOP\n", 316000);

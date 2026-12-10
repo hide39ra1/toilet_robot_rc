@@ -91,8 +91,10 @@ class Board:
         *lines, self.buffer = (self.buffer + self.serial.read(4096)).split(b"\n")
         self.buffer = self.buffer[-384:]
         replies = {line.rstrip(b"\r") for line in lines}
-        if b"AUTO DENIED" in replies or b"AUTO STOPPED" in replies:
-            raise OSError("ESP32が停止しました。ラジコンの中立とCH5 OFFを確認してください")
+        if b"AUTO STOPPED" in replies:
+            return "ESP32で自動走行が解除されました。ラジコンを中立、CH5をOFFにして行き先を選び直してください"
+        if b"AUTO DENIED" in replies:
+            return "ESP32が発進を許可しませんでした。ラジコンを中立、CH5をOFFにして行き先を選び直してください"
         if b"AUTO ARMED" in replies:
             self.stage = "ready"
         if self.stage == "arming" and now - self.arm_time >= 0.22:
@@ -488,7 +490,9 @@ class LiveNavigation:
             return
         if self.stack.poll() is not None:
             raise OSError("ROS 2の起動が終了しました。navigation.logを確認してください")
-        self.board.poll(now)
+        stop_reason = self.board.poll(now)
+        if stop_reason:
+            self.finish("停止", stop_reason)
         self.update_position()
         self.publish_collision_scan(now)
         sensors = now < self.scan_deadline and now - self.odom_time < 0.65

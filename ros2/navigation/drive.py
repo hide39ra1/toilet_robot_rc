@@ -11,7 +11,7 @@ import yaml
 
 from calibrate import CALIBRATION_PATH, LIDAR, SPEED_KEYS, parse_speeds, read_speeds
 from map_store import STATIONS, MapStore, lock_map
-from protocol import ESP32
+from protocol import ESP32, NAV_MAX_PWM
 from runtime import install_shutdown_signals, lock_robot
 from scan_filter import REAR_HALF_ANGLE
 from server import make_server
@@ -72,12 +72,13 @@ def main():
     parser.add_argument("--max-turn", type=float, help="override measured speeds together (rad/s)")
     # Accept commands saved before the stop zone used fixed LiDAR coordinates.
     parser.add_argument("--stop-margin", type=float, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
-    parser.add_argument("--min-pwm", type=float, default=0.0, help="optional measured minimum drive PWM, 0 to 0.8")
+    parser.add_argument("--min-pwm", type=float, default=NAV_MAX_PWM,
+                        help="minimum peak wheel PWM for motion, 0 to 1 (default: 1)")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port は1〜65535を指定してください")
-    if not 0 <= args.min_pwm <= 0.80:
-        parser.error("--min-pwm は0〜0.8を指定してください")
+    if not 0 <= args.min_pwm <= NAV_MAX_PWM:
+        parser.error("--min-pwm は0〜1を指定してください")
     physical = (args.length, args.width)
     if any(not math.isfinite(v) or v <= 0 for v in physical):
         parser.error("車体寸法には正の値を指定してください")

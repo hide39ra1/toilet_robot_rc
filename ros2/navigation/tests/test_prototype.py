@@ -221,6 +221,7 @@ class PrototypeTest(unittest.TestCase):
             self.assertEqual(drive_main(), 0)
         self.assertEqual(live.LiveNavigation.call_args.args[1], self.store.map_path)
         self.assertEqual(live.LiveNavigation.call_args.args[0].max_sideways, .3)
+        self.assertEqual(live.LiveNavigation.call_args.args[0].min_pwm, 1.0)
         bridge.__enter__.assert_called_once()
         server.__enter__.return_value.serve_forever.assert_called_once_with()
 
@@ -345,7 +346,11 @@ class PrototypeTest(unittest.TestCase):
         limits = (0.4, 0.3, 0.5)
         self.assertEqual(drive_command((0.2, 0.15, -0.25), limits), b"NAV DRIVE 500 -500 500\n")
         self.assertEqual(drive_command((0, 0, 0), limits, .80), b"NAV DRIVE 0 0 0\n")
-        self.assertEqual(drive_command((0.04, 0, 0), limits, .80), b"NAV DRIVE 1000 0 0\n")
+        self.assertEqual(drive_command((0.04, 0, 0), limits, .80), b"NAV DRIVE 800 0 0\n")
+        self.assertEqual(drive_command((0.04, 0, 0), limits, 1.0), b"NAV DRIVE 1000 0 0\n")
+        self.assertEqual(drive_command((0, 0, 0), limits, 1.0), b"NAV DRIVE 0 0 0\n")
+        mixed = drive_command((.008, .006, -.010), limits, 1.0)
+        self.assertEqual(sum(abs(int(axis)) for axis in mixed.split()[2:]), 1000)
         self.assertEqual(drive_command((0.8, -1, 0.75), limits), b"NAV DRIVE 1000 1000 -1000\n")
         with self.assertRaises(ValueError):
             drive_command((-0.1, 0, 0), limits)

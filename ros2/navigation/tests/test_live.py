@@ -53,6 +53,7 @@ class LiveTest(unittest.TestCase):
         self.nav.stack = Mock()
         self.nav.stack.poll.return_value = None
         self.nav.board = Mock(stage="ready")
+        self.nav.board.poll.return_value = None
         self.nav.start_navigation_when_localized = Mock(return_value=True)
         self.nav.collision_check_pub = Mock()
         self.nav.update_position = Mock()
@@ -132,6 +133,36 @@ class LiveTest(unittest.TestCase):
         goal.handle.cancel_goal_async.assert_called_once_with()
         self.nav.board.send.assert_not_called()
         self.assertIn("ブラウザ", self.nav.detail)
+
+    def test_esp32_stop_and_arm_denial_allow_a_new_explicit_destination(self):
+        for reply, stage in ((b"AUTO STOPPED", "ready"), (b"AUTO DENIED", "arming")):
+            with self.subTest(reply=reply):
+                self.setUp()
+                port = Mock()
+                port.write.side_effect = len
+                port.read.return_value = b"\n" + reply + b"\r\n"
+                with patch.object(live.serial, "Serial", return_value=port):
+                    self.nav.board = live.Board("test")
+                self.nav.board.stage = stage
+                old_goal = self.nav.goal
+                self.nav.step(10)
+
+                self.assertFalse(self.nav.faulted)
+                self.assertEqual(self.nav.state, "停止")
+                self.assertIsNone(self.nav.goal)
+                self.assertEqual(self.nav.board.stage, "idle")
+                old_goal.handle.cancel_goal_async.assert_called_once_with()
+                port.write.assert_called_once_with(b"!\nAUTO STOP\n")
+
+                self.nav.result(old_goal, None)
+                self.nav.step(10.05)
+                self.assertIsNone(self.nav.goal)
+                port.write.assert_called_once_with(b"!\nAUTO STOP\n")
+                self.nav.start_goal = Mock()
+                pose = (2, 3, 0)
+                self.nav.submit("go", "b", pose)
+                self.nav.step(10.1)
+                self.nav.start_goal.assert_called_once_with("b", pose, 10.1)
 
     def test_lidar_disconnect_stops_without_resending_the_last_command(self):
         self.nav.scan_deadline = 9.45
