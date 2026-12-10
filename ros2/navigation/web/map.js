@@ -10,9 +10,9 @@ const colors = [[242, 246, 238], [37, 59, 53], [147, 163, 159]];
 let map, grid, image, status, placement = null;
 let zoom = 1, paintFrame = 0, rasterDirty = false, mapOverlay = null;
 
-async function api(path, data) {
+async function api(path, data, signal) {
   const response = await fetch(path, data === undefined ? {
-    headers: {"X-Navigation-Operator": "1"}
+    headers: {"X-Navigation-Operator": "1"}, signal
   } : {
     method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)
   });

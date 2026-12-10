@@ -115,7 +115,9 @@ class LiveNavigation:
         self.nav_checked = self.nav_requested = float("-inf")
         self.nav_state_request = None
         self.nav_start_request = self.nav_start_sent = None
-        self.blocked = self.ready = self.faulted = False
+        self.last_collision_check = float("-inf")
+        self.block_reason = None
+        self.ready = self.faulted = False
         self.board = self.stack = self.executor = self.thread = self.node = self.temporary = None
         self.initialized = False
 
@@ -139,6 +141,7 @@ class LiveNavigation:
             self.nav_state = self.node.create_client(Trigger, "/lifecycle_manager/is_active")
             self.nav_start = self.node.create_client(ManageLifecycleNodes, "/lifecycle_manager/manage_nodes")
             self.initial_pose_pub = self.node.create_publisher(PoseWithCovarianceStamped, "/initialpose", 10)
+            self.collision_check_pub = self.node.create_publisher(Twist, "/cmd_vel_nav", 1)
             self.tf = Buffer()
             self.tf_listener = TransformListener(self.tf, self.node)
             self.node.create_subscription(LaserScan, "/scan", self.scan, qos_profile_sensor_data)
@@ -241,7 +244,12 @@ class LiveNavigation:
             self.command_time = time.monotonic()
 
     def obstacle(self, message):
-        self.blocked = message.action_type == CollisionMonitorState.STOP
+        if message.action_type != CollisionMonitorState.STOP:
+            self.block_reason = None
+        elif message.polygon_name == "invalid source":
+            self.block_reason = "衝突監視に必要なLiDARデータを待っています"
+        else:
+            self.block_reason = "停止領域に障害物があります"
 
     def plan(self, message):
         if self.goal and message.header.frame_id == "map":
@@ -409,7 +417,7 @@ class LiveNavigation:
         sensors = now - self.scan_time < 0.45 and now - self.odom_time < 0.65
         localized = self.initial_sent is not None and self.position is not None and self.confident is not None and sensors
         nav_active = self.start_navigation_when_localized(now, localized)
-        self.ready = localized and self.confident and not self.blocked and nav_active
+        self.ready = localized and self.confident and self.block_reason is None and nav_active
         if self.pending:
             request, self.pending = self.pending, None
             action, name, pose = request
@@ -422,7 +430,11 @@ class LiveNavigation:
             else:
                 self.finish("停止", "発進前に自己位置またはLiDARが無効になりました")
         if not self.goal:
-            if self.state in ("起動中", "初期位置待ち", "位置確認中", "待機中"):
+            # Jazzy's Collision Monitor reevaluates its sources on velocity input.
+            if nav_active and now - self.last_collision_check >= 0.2:
+                self.last_collision_check = now
+                self.collision_check_pub.publish(Twist())
+            if self.state in ("起動中", "初期位置待ち", "位置確認中", "保護範囲確認中", "待機中"):
                 if self.ready:
                     self.state, self.detail = "待機中", ""
                 elif not sensors:
@@ -433,16 +445,17 @@ class LiveNavigation:
                     self.state, self.detail = "位置確認中", "地図とLiDARで機体の位置を確認しています"
                 elif not nav_active:
                     self.state, self.detail = "起動中", "Nav2の経路計画の起動完了を待っています"
-                elif self.blocked:
-                    self.state, self.detail = "起動中", "停止領域から障害物が出るのを待っています"
+                elif self.block_reason:
+                    self.state, self.detail = "保護範囲確認中", self.block_reason
             return
         if now - self.browser_time > 2.0:
             self.finish("停止", "ブラウザとの通信が途切れました")
+        elif not nav_active:
+            self.finish("停止", "Nav2が停止しました。navigation.logを確認してください")
+        elif self.block_reason:
+            self.finish("保護範囲確認中", self.block_reason)
         elif not self.ready:
-            reason = "走行方向に障害物があります" if self.blocked else "自己位置またはLiDARの更新が途切れました"
-            if not nav_active:
-                reason = "Nav2が停止しました。navigation.logを確認してください"
-            self.finish("停止", reason)
+            self.finish("停止", "自己位置またはLiDARの更新が途切れました")
         elif self.command is None:
             if now - self.goal.sent > 8.0:
                 self.finish("停止", "Nav2から速度指令が届きませんでした")

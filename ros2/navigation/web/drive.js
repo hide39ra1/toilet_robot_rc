@@ -105,7 +105,7 @@ for (const button of destinationButtons) {
 
 async function poll() {
   const previousStatus = status;
-  status = await api("/api/status");
+  status = await api("/api/status", undefined, AbortSignal.timeout(900));
   $("status").textContent = status.state;
   $("detail").textContent = status.detail;
   refresh();
@@ -115,21 +115,24 @@ async function poll() {
 async function startup() {
   try {
     await loadMap();
-    await poll();
-    const update = async () => {
-      try {
-        await poll();
-      } catch {
-        status = null;
-        $("status").textContent = "接続が切れました";
-        refresh();
-      } finally {
-        setTimeout(update, 500);
-      }
-    };
-    setTimeout(update, 500);
   } catch (error) {
     feedback(error.message, true);
+    return;
+  }
+  updateStatus();
+}
+
+async function updateStatus() {
+  try {
+    await poll();
+  } catch {
+    status = null;
+    $("status").textContent = "接続が切れました";
+    $("detail").textContent = "再接続を待っています";
+    refresh();
+    redraw();
+  } finally {
+    setTimeout(updateStatus, 500);
   }
 }
 drawLidar();
