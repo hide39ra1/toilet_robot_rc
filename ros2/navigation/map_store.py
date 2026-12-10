@@ -19,6 +19,10 @@ MAX_CELLS = 2_000_000
 _TOKEN = re.compile(rb"\s+|#[^\r\n]*|[^\s#]+")
 
 
+class NotSavedMap(ValueError):
+    """The selected file does not identify an editor output map."""
+
+
 @contextmanager
 def lock_map(path):
     """Keep an edited map stable while Nav2 is using it."""
@@ -133,11 +137,12 @@ class MapStore:
 
     def reload(self):
         saved = yaml.safe_load(self.map_path.read_text(encoding="utf-8"))
-        if (not isinstance(saved, dict) or saved.get("mode") != "trinary"
-                or not re.fullmatch(r"map-[0-9a-f]{64}\.pgm", str(saved.get("image")))
+        if not isinstance(saved, dict) or not re.fullmatch(r"map-[0-9a-f]{64}\.pgm", str(saved.get("image"))):
+            raise NotSavedMap("地図編集用が保存した map.yaml を選んでください")
+        if (saved.get("mode") != "trinary"
                 or saved.get("negate") != 0 or saved.get("occupied_thresh") != 0.65
                 or saved.get("free_thresh") != 0.196):
-            raise ValueError("地図編集用が保存した map.yaml を選んでください")
+            raise ValueError("編集済み地図の形式または占有閾値が不正です")
         width, height, maximum, encoded = read_pgm((self.directory / saved["image"]).read_bytes())
         geometry = (width, height, float(saved["resolution"]), tuple(map(float, saved["origin"])))
         if self.width is not None and geometry != (self.width, self.height, self.resolution, self.origin):

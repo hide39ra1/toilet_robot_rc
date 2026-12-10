@@ -2,6 +2,7 @@
 """Install and run Ubuntu desktop launchers for the editor and the robot."""
 
 import argparse
+from html import escape
 import math
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import sys
 import yaml
 
 from calibrate import CALIBRATION_PATH
-from map_store import MapStore, atomic_write
+from map_store import MapStore, NotSavedMap, atomic_write
 
 
 HERE = Path(__file__).resolve().parent
@@ -39,7 +40,6 @@ def desktop_entry(mode, arguments):
 
 
 def install(args):
-    path = MapStore.open_saved(args.map).map_path
     numeric = (args.length, args.width, args.stop_margin)
     if any(not math.isfinite(value) or value <= 0 for value in numeric):
         raise ValueError("車体寸法と停止余裕には正の値を指定してください")
@@ -55,7 +55,7 @@ def install(args):
             desktop = candidate
 
     for mode, (_, _, filename, _) in APPS.items():
-        arguments = ["--map", path]
+        arguments = ["--map", args.map.resolve()] if args.map else []
         if mode == "drive":
             arguments.extend(["--length", args.length, "--width", args.width,
                               "--stop-margin", args.stop_margin, "--ros-workspace", args.ros_workspace.resolve()])
@@ -74,18 +74,50 @@ def install(args):
     return 0
 
 
-def launch(args):
+def pick_map(mode, initial):
+    zenity = shutil.which("zenity")
+    if zenity is None:
+        raise OSError("ファイル選択にZenityが必要です。sudo apt install zenity を実行してください")
+    saved_root = Path.home() / ".toilet-robot-navigation"
+    folder = saved_root if mode == "drive" and saved_root.is_dir() else Path.home()
+    filename = str(initial) if initial and initial.is_file() else str(folder) + "/"
+    title = "編集する元の地図または編集済み地図を選択" if mode == "edit" else "走行に使う編集済み地図を選択"
+    while True:
+        result = subprocess.run(
+            [zenity, "--file-selection", "--title", title, "--filename", filename,
+             "--file-filter=地図のYAML | *.yaml *.yml"], capture_output=True, encoding="utf-8")
+        if result.returncode == 1:
+            return None
+        if result.returncode:
+            raise OSError(result.stderr.strip() or "ファイル選択画面を開けませんでした")
+        selected = Path(result.stdout.rstrip("\r\n"))
+        filename = str(selected)
+        try:
+            selected = selected.resolve(strict=True)
+            try:
+                store = MapStore.open_saved(selected)
+            except NotSavedMap:
+                if mode == "edit":
+                    return selected, "--map"
+                raise
+            return store.map_path, "--saved" if mode == "edit" else "--map"
+        except (OSError, KeyError, ValueError, yaml.YAMLError) as error:
+            subprocess.run([zenity, "--error", "--text", escape(str(error))])
+
+
+def launch(args, selection):
     _, _, _, port = APPS[args.mode]
     url = f"http://127.0.0.1:{port}"
+    map_path, map_option = selection
     if args.mode == "edit":
-        command = [sys.executable, str(HERE / "edit_map.py"), "--saved", str(args.map)]
+        command = [sys.executable, str(HERE / "edit_map.py"), map_option, str(map_path)]
     else:
         ros = ["bash", "-c", ROS_SHELL, "地点指定走行", str(args.ros_workspace)]
         if not CALIBRATION_PATH.is_file():
             result = subprocess.run([*ros, sys.executable, str(HERE / "calibrate.py")])
             if result.returncode:
                 return result.returncode
-        command = [*ros, sys.executable, str(HERE / "drive.py"), "--map", str(args.map),
+        command = [*ros, sys.executable, str(HERE / "drive.py"), map_option, str(map_path),
                    "--length", str(args.length), "--width", str(args.width), "--stop-margin", str(args.stop_margin)]
 
     print("終了するときは、この端末で Ctrl+C を押してください。", flush=True)
@@ -107,7 +139,7 @@ def main():
     modes = parser.add_subparsers(dest="mode", required=True)
     for mode in ("install", *APPS):
         options = modes.add_parser(mode)
-        options.add_argument("--map", required=True, type=Path)
+        options.add_argument("--map", type=Path, help="initial file shown in the map chooser")
         if mode != "edit":
             options.add_argument("--length", required=True, type=float)
             options.add_argument("--width", required=True, type=float)
@@ -115,7 +147,10 @@ def main():
             options.add_argument("--ros-workspace", type=Path, default=Path.home() / "toilet_robot_ros2")
     args = parser.parse_args()
     try:
-        status = install(args) if args.mode == "install" else launch(args)
+        if args.mode == "install":
+            return install(args)
+        selection = pick_map(args.mode, args.map)
+        status = launch(args, selection) if selection is not None else 0
     except KeyboardInterrupt:
         return 130
     except (OSError, KeyError, ValueError, yaml.YAMLError) as error:

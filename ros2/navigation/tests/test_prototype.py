@@ -15,7 +15,7 @@ import yaml
 from calibrate import measured_speed, read_speeds
 from drive import DriveControls, main as drive_main
 from edit_map import MapEditor, main as editor_main
-from launchers import ROS_SHELL, desktop_argument, install, launch
+from launchers import ROS_SHELL, desktop_argument, install, launch, pick_map
 from map_store import FREE, WALL, UNKNOWN, MapStore, lock_map, read_pgm
 from nav_config import parameters
 from protocol import drive_command
@@ -78,11 +78,11 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(reloaded.goals["a"]["column"], 6)
         self.assertEqual(reloaded.goals["b"], self.store.goals["b"])
 
-    def test_install_creates_two_desktop_launchers_for_same_saved_map(self):
+    def test_install_creates_two_launchers_without_a_fixed_map(self):
         data = self.root / "desktop-data"
         desktop = self.root / "Desktop"
         desktop.mkdir()
-        args = SimpleNamespace(map=self.store.map_path, length=.60, width=.60,
+        args = SimpleNamespace(map=None, length=.60, width=.60,
                                stop_margin=.20, ros_workspace=self.root / "ros workspace")
         with patch("launchers.shutil.which", return_value="/usr/bin/command"), \
                 patch("launchers.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=str(desktop))), \
@@ -90,11 +90,27 @@ class PrototypeTest(unittest.TestCase):
             self.assertEqual(install(args), 0)
         edit, drive = ((data / "applications" / name).read_text(encoding="utf-8")
                        for name in ("toilet-robot-map.desktop", "toilet-robot-drive.desktop"))
-        self.assertIn(' "edit" "--map" ' + desktop_argument(self.store.map_path), edit)
-        self.assertIn(' "drive" "--map" ' + desktop_argument(self.store.map_path), drive)
+        self.assertIn(' "edit"\n', edit)
+        self.assertIn(' "drive" "--length" ', drive)
+        self.assertNotIn('"--map"', edit + drive)
         self.assertIn('"--stop-margin" "0.2"', drive)
         self.assertEqual((desktop / "toilet-robot-drive.desktop").read_text(encoding="utf-8"), drive)
         self.assertEqual(desktop_argument("/a b/50%$"), r'"/a b/50%%\\$"')
+
+    def test_map_picker_opens_selected_source_or_saved_file(self):
+        with patch("launchers.shutil.which", return_value="zenity"), patch("launchers.subprocess.run") as dialog:
+            dialog.return_value = SimpleNamespace(returncode=0, stdout=str(self.source) + "\n")
+            self.assertEqual(pick_map("edit", self.store.map_path), (self.source.resolve(), "--map"))
+            dialog.return_value = SimpleNamespace(returncode=0, stdout=str(self.store.map_path) + "\n")
+            self.assertEqual(pick_map("edit", None), (self.store.map_path, "--saved"))
+            self.assertEqual(pick_map("drive", None), (self.store.map_path, "--map"))
+
+    def test_drive_picker_rejects_source_map_and_accepts_cancellation(self):
+        with patch("launchers.shutil.which", return_value="zenity"), patch("launchers.subprocess.run") as dialog:
+            dialog.side_effect = [SimpleNamespace(returncode=0, stdout=str(self.source) + "\n"),
+                                  SimpleNamespace(returncode=0), SimpleNamespace(returncode=1)]
+            self.assertIsNone(pick_map("drive", None))
+            self.assertEqual(dialog.call_args_list[1].args[0][:2], ["zenity", "--error"])
 
     def test_drive_launcher_loads_ros_and_opens_browser_for_ready_server(self):
         process, browser = MagicMock(), Mock()
@@ -107,7 +123,7 @@ class PrototypeTest(unittest.TestCase):
         calibration.touch()
         with patch("launchers.CALIBRATION_PATH", calibration), \
                 patch("launchers.subprocess.Popen", side_effect=[process, browser]) as popen, patch("builtins.print"):
-            self.assertEqual(launch(args), 0)
+            self.assertEqual(launch(args, (self.store.map_path, "--map")), 0)
         command = popen.call_args_list[0].args[0]
         self.assertEqual(command[:3], ["bash", "-c", ROS_SHELL])
         self.assertEqual(command[-2:], ["--stop-margin", "0.2"])
