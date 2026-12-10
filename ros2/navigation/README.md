@@ -41,7 +41,7 @@ Ubuntuのアプリ一覧に「地図編集」と「地点指定走行」が追�
 
 ## Jetsonで地点指定走行を起動する
 
-ROS 2 Jazzyの環境と、ビルド済みの `toilet_robot_mapping`、`sllidar_ros2`、`rf2o_laser_odometry` を読み込みます。Navigation2（NavFn、DWB、AMCL、Collision Monitorを含む）、`python3-yaml`、`python3-serial` が必要です。ESP32には同じ版のファームウェアを `floor-trial` タスクで書き込みます。
+ROS 2 Jazzyの環境と、ビルド済みの `toilet_robot_mapping`、`sllidar_ros2`、`rf2o_laser_odometry` を読み込みます。Navigation2（NavFn、DWB、AMCL、Collision Monitorを含む）、`python3-yaml`、`python3-serial` が必要です。ESP32にはリポジトリの `NAV ARM` に対応したファームウェアを使います。VS Codeでリポジトリのルートを開き、PlatformIOの「PROJECT TASKS → rc-drive → General → Upload」で書き込みます。
 
     source /opt/ros/jazzy/setup.bash
     source ~/toilet_robot_ros2/install/setup.bash
