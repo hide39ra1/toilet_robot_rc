@@ -63,6 +63,7 @@ button.stop:hover:not(:disabled) { background: #8d2826; border-color: #8d2826; }
 .lidar-panel .legend { gap: .4rem .9rem; padding: .5rem 0 0; }
 .sample.lidar-used { background: #0075c2; border-color: #0075c2; }
 .sample.lidar-excluded { background: #79488c; border-color: #79488c; }
+.sample.lidar-sector { background: #79488c28; border-color: #79488c; }
 @media (max-width: 800px) {
   .bar { padding-inline: 16px; }
   main { grid-template-columns: minmax(0, 1fr); padding-inline: 14px; gap: 14px; }

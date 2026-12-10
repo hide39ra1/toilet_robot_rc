@@ -23,7 +23,7 @@ from map_store import FREE, WALL, UNKNOWN, MapStore, lock_map, read_pgm
 from nav_config import parameters
 from protocol import drive_command
 from runtime import lock_robot
-from scan_filter import mask_rear_ranges
+from scan_filter import REAR_HALF_ANGLE, mask_rear_ranges
 from scan_view import scan_points
 from server import make_server
 
@@ -306,6 +306,7 @@ class PrototypeTest(unittest.TestCase):
                     self.assertEqual(response.status, 200 if page == "drive" else 404)
                     if page == "drive":
                         self.assertEqual(live_scan["points"], [[1, 0, False]])
+                        self.assertAlmostEqual(live_scan["rear_half_angle"], REAR_HALF_ANGLE)
                         self.assertAlmostEqual(live_scan["pose"]["column"], 7.5)
                         self.assertAlmostEqual(live_scan["pose"]["row"], 4.5)
                         self.assertAlmostEqual(live_scan["pose"]["heading"], .2)

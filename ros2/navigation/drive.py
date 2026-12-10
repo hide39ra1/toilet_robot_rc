@@ -13,6 +13,7 @@ from calibrate import CALIBRATION_PATH, LIDAR, SPEED_KEYS, parse_speeds, read_sp
 from map_store import STATIONS, MapStore, lock_map
 from protocol import ESP32
 from runtime import install_shutdown_signals, lock_robot
+from scan_filter import REAR_HALF_ANGLE
 from server import make_server
 
 
@@ -36,6 +37,7 @@ class DriveControls:
 
     def scan(self):
         state = self.live.scan_snapshot()
+        state["rear_half_angle"] = REAR_HALF_ANGLE
         if state["pose"] is not None:
             state["pose"] = self.store.cell_pose(*state["pose"])
         return state

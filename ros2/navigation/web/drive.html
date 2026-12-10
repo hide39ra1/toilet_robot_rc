@@ -45,10 +45,11 @@
       <section class="panel lidar-panel">
         <h2>LiDAR ライブ</h2>
         <p id="lidar-status" class="detail">測距データを待っています</p>
-        <canvas id="lidar" width="280" height="280" role="img" aria-label="機体を中心としたLiDARの測距点。上が機体前方で、表示半径は4 m。"></canvas>
+        <canvas id="lidar" width="280" height="280" role="img" aria-label="機体を中心としたLiDARの測距点と後方の除外範囲。上が機体前方で、表示半径は4 m。"></canvas>
         <div class="legend" aria-label="LiDARの凡例">
           <span><i class="sample lidar-used"></i>走行に使う測距点</span>
-          <span><i class="sample lidar-excluded"></i>後方150°の除外点</span>
+          <span><i class="sample lidar-excluded"></i>除外した測距点</span>
+          <span><i class="sample lidar-sector"></i><span id="lidar-sector-label">走行判定から除外する範囲</span></span>
         </div>
       </section>
     </aside>
