@@ -22,6 +22,7 @@ from map_store import FREE, WALL, UNKNOWN, MapStore, lock_map, read_pgm
 from nav_config import parameters
 from protocol import drive_command
 from runtime import lock_robot
+from scan_filter import mask_rear_ranges
 from server import make_server
 
 
@@ -46,6 +47,18 @@ class PrototypeTest(unittest.TestCase):
     def test_pgm_keeps_binary_whitespace_pixel_and_supports_ascii(self):
         self.assertEqual(read_pgm(b"P5\r\n2 1\r\n255\r\n\x0a\xff")[-1], bytes([10, 255]))
         self.assertEqual(read_pgm(b"P2 # header\n2 1\n255\n0 128")[-1], bytes([0, 128]))
+
+    def test_scan_masks_rear_150_degrees_with_the_installed_lidar_yaw(self):
+        # Beam zero in the sensor frame faces the rear with the installed yaw.
+        angles = (-76, -75, 0, 75, 76, 90, 180, 285, 284)
+        filtered = [mask_rear_ranges([2.0], math.radians(angle), 0, math.pi)[0] for angle in angles]
+        self.assertEqual([math.isnan(value) for value in filtered],
+                         [False, True, True, True, False, False, False, True, False])
+        scan = [2.0] * 1440
+        filtered = mask_rear_ranges(scan, -math.pi, math.radians(.25), math.pi)
+        self.assertEqual(len(filtered), len(scan))
+        self.assertEqual(sum(map(math.isnan, filtered)), 601)
+        self.assertEqual(scan, [2.0] * 1440)
 
     def test_edited_map_is_used_and_original_is_unchanged(self):
         initial_yaml, initial_image = self.source.read_bytes(), self.image.read_bytes()

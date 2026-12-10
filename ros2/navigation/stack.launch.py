@@ -1,17 +1,22 @@
 """LiDAR, vehicle TF and the fixed-map Nav2 stack."""
 
+import math
+from pathlib import Path
+import sys
+
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, ExecuteProcess
 from launch.conditions import UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
-
 def generate_launch_description():
     params = LaunchConfiguration("params")
     lidar = LaunchConfiguration("lidar")
     odometry_only = LaunchConfiguration("odometry_only")
+    laser_yaw = str(math.pi)
+    scan_filter = Path(__file__).with_name("scan_filter.py")
     localization = [
         ("nav2_map_server", "map_server", "map_server"),
         ("nav2_amcl", "amcl", "amcl"),
@@ -27,14 +32,15 @@ def generate_launch_description():
         DeclareLaunchArgument("lidar"),
         DeclareLaunchArgument("odometry_only", default_value="false"),
         Node(package="tf2_ros", executable="static_transform_publisher",
-             arguments=["--x", "0", "--y", "0", "--z", "0", "--yaw", "3.141592653589793",
+             arguments=["--x", "0", "--y", "0", "--z", "0", "--yaw", laser_yaw,
                         "--frame-id", "base_link", "--child-frame-id", "laser"]),
         Node(package="sllidar_ros2", executable="sllidar_node", name="sllidar_node", output="screen",
              remappings=[("scan", "/scan_raw")],
              parameters=[{"channel_type": "serial", "serial_port": ParameterValue(lidar, value_type=str),
                           "serial_baudrate": 115200, "frame_id": "laser",
                           "inverted": False, "angle_compensate": True}]),
-        Node(package="toilet_robot_mapping", executable="rear_scan_filter.py", output="screen"),
+        ExecuteProcess(cmd=[sys.executable, "-u", str(scan_filter)],
+                       name="rear_scan_filter", output="screen"),
         Node(package="rf2o_laser_odometry", executable="rf2o_laser_odometry_node",
              name="rf2o_laser_odometry_node", output="screen",
              parameters=[{"laser_scan_topic": "/scan", "odom_topic": "/odom_rf2o", "publish_tf": True,
