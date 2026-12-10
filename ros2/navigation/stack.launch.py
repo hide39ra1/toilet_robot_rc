@@ -48,7 +48,7 @@ def generate_launch_description():
                           "init_pose_from_topic": "", "freq": 10.0}]),
         *(Node(package=package, executable=executable, name=name, parameters=[params], output="screen",
                condition=UnlessCondition(odometry_only),
-               remappings=[("cmd_vel", "/cmd_vel_nav")] if name == "controller_server" else [])
+               remappings=[("cmd_vel", "/cmd_vel_dwb")] if name == "controller_server" else [])
           for package, executable, name in localization + navigation),
         Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="localization_manager",
              condition=UnlessCondition(odometry_only),

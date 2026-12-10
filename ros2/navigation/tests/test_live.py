@@ -74,6 +74,79 @@ class LiveTest(unittest.TestCase):
         self.nav.scan_deadline = now + .45
         self.nav.odom_time = now
 
+    def set_travel_scene(self, *points):
+        self.nav.odom_pose = (0, 0, 0)
+        self.nav.store = SimpleNamespace(resolution=.05, is_free=lambda *_: True,
+                                         cell_pose=lambda *_: {"column": 15, "row": 15, "heading": 0})
+        self.nav.latest_collision_cloud = SimpleNamespace(
+            data=b"".join(pack("<fff", x, y, 0) for x, y in points))
+
+    def test_adjacent_goal_prefers_pure_lateral_motion_through_collision_monitor(self):
+        self.set_travel_scene((.08, -.85), (-.08, -.85))
+        self.nav.position = (0, 0, 0)
+        self.nav.goal.pose = (.02, -.22, 1.2)
+        self.nav.ready = True
+        self.nav.command = None
+        self.nav.args.min_pwm = 1.0
+        command = live.Twist()
+        command.angular.z = .2
+        with patch.object(live.time, "monotonic", return_value=10):
+            self.nav.controller_velocity(command)
+            corrected = self.nav.collision_check_pub.publish.call_args.args[0]
+            self.assertEqual((corrected.linear.x, corrected.linear.y, corrected.angular.z), (0, -.24, 0))
+            self.nav.step(10)
+            self.nav.board.send.assert_not_called()
+            self.nav.velocity(corrected)
+            self.nav.step(10)
+        self.nav.board.send.assert_called_once_with(b"NAV DRIVE 0 800 0\n", 10)
+        self.assertEqual(self.nav.state, "横移動で位置合わせ中")
+
+    def test_alignment_requires_lateral_clearance_and_preserves_stop_and_final_yaw(self):
+        self.set_travel_scene((.08, -.85), (-.08, -.85), (0, -.5))
+        self.nav.position = (0, 0, 0)
+        self.nav.goal.pose = (.02, -.22, 1.2)
+        self.nav.ready = True
+        turn = live.Twist()
+        turn.angular.z = .2
+        with patch.object(live.time, "monotonic", return_value=10):
+            self.nav.controller_velocity(turn)
+            self.nav.collision_check_pub.publish.assert_called_with(turn)
+            self.assertFalse(self.nav.alignment_active)
+
+            self.set_travel_scene((.08, -.85), (-.08, -.85))
+            stop = live.Twist()
+            self.nav.controller_velocity(stop)
+            self.nav.collision_check_pub.publish.assert_called_with(stop)
+            self.assertFalse(self.nav.alignment_active)
+
+            self.nav.position = self.nav.goal.pose[:2] + (0,)
+            self.nav.controller_velocity(turn)
+            self.nav.collision_check_pub.publish.assert_called_with(turn)
+            self.assertFalse(self.nav.alignment_active)
+
+    def test_projected_obstacle_pauses_before_contact_and_keeps_the_goal_during_escape(self):
+        self.set_travel_scene((.15, .08), (.08, -.85), (-.08, -.85))
+        goal = self.nav.goal
+        goal.pose = (2, 3, 0)
+        self.nav.step(10)
+        self.assertEqual(self.nav.state, "障害物接近で停止")
+        self.nav.board.send.assert_not_called()
+        self.nav.board.stop.assert_called_once_with()
+        self.assertIs(self.nav.recovery_goal, goal)
+        self.nav.result(goal, None)
+
+        self.set_travel_scene((.15, .08), (.08, -.85))
+        self.refresh_sensors(10.75)
+        self.nav.step(10.75)
+        self.assertEqual(self.nav.state, "退避待ち")
+        self.nav.board.send.assert_not_called()
+
+        self.set_travel_scene((.15, .08), (.08, -.85), (-.08, -.85))
+        self.nav.step(10.8)
+        self.nav.board.send.assert_called_once_with(b"NAV DRIVE 0 800 0\n", 10.8)
+        self.assertEqual(self.nav.state, "退避中")
+        self.assertIs(self.nav.recovery_goal, goal)
+
     def test_motor_pwm_is_observed_while_idle_and_reported_with_sent_axes(self):
         port = Mock()
         port.read.side_effect = [
@@ -199,13 +272,8 @@ class LiveTest(unittest.TestCase):
     def test_wall_escape_moves_away_then_replans_the_same_destination(self):
         goal = self.nav.goal
         goal.pose = (2, 3, 0)
-        self.nav.odom_pose = (0, 0, 0)
-        self.nav.store = SimpleNamespace(resolution=.05, is_free=lambda *_: True,
-                                        cell_pose=lambda *_: {"column": 15, "row": 15, "heading": 0})
         # Wall on the left with live returns on both sides of the proposed rightward direction.
-        points = [(0, .08), (.08, -.85), (-.08, -.85)]
-        self.nav.latest_collision_cloud = SimpleNamespace(
-            data=b"".join(pack("<fff", x, y, 0) for x, y in points))
+        self.set_travel_scene((0, .08), (.08, -.85), (-.08, -.85))
         self.nav.obstacle(SimpleNamespace(action_type=1, polygon_name="stop_zone"))
         self.nav.step(10)
         self.assertIs(self.nav.recovery_goal, goal)

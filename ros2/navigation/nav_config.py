@@ -6,6 +6,7 @@ from pathlib import Path
 
 COLLISION_SCAN_MAX_AGE = 0.70
 COLLISION_SCAN_TOPIC = "/collision_scan"
+GOAL_XY_TOLERANCE = 0.10
 
 # The LiDAR and base_link share an origin. +X is forward and +Y is left.
 STOP_ZONE_POINTS = [
@@ -66,8 +67,8 @@ def parameters(args, map_path):
             "progress_checker": {"plugin": "nav2_controller::PoseProgressChecker",
                                  "required_movement_radius": 0.06, "required_movement_angle": 0.10,
                                  "movement_time_allowance": 3.0},
-            "goal_checker": {"plugin": "nav2_controller::SimpleGoalChecker", "stateful": True,
-                             "xy_goal_tolerance": 0.18, "yaw_goal_tolerance": 0.20},
+            "goal_checker": {"plugin": "nav2_controller::SimpleGoalChecker", "stateful": False,
+                             "xy_goal_tolerance": GOAL_XY_TOLERANCE, "yaw_goal_tolerance": 0.20},
             "FollowPath": {
                 "plugin": "dwb_core::DWBLocalPlanner",
                 "min_vel_x": 0.0, "max_vel_x": vx, "min_vel_y": -vy, "max_vel_y": vy,
@@ -76,7 +77,7 @@ def parameters(args, map_path):
                 "decel_lim_x": -vx * 2, "decel_lim_y": -vy * 2, "decel_lim_theta": -wz * 2,
                 "vx_samples": 12, "vy_samples": 13, "vtheta_samples": 15, "sim_time": 1.5,
                 "linear_granularity": 0.04, "angular_granularity": 0.04, "transform_tolerance": 0.4,
-                "xy_goal_tolerance": 0.18, "trans_stopped_velocity": 0.04, "stateful": True,
+                "xy_goal_tolerance": GOAL_XY_TOLERANCE, "trans_stopped_velocity": 0.04, "stateful": False,
                 "critics": ["RotateToGoal", "Oscillation", "ObstacleFootprint", "PathDist", "GoalDist"],
                 "RotateToGoal": {"scale": 20.0}, "ObstacleFootprint": {"scale": 0.03},
                 "PathDist": {"scale": 24.0}, "GoalDist": {"scale": 20.0},
