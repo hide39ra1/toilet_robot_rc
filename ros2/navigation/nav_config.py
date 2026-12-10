@@ -58,13 +58,14 @@ def parameters(args, map_path):
                           "use_astar": True, "allow_unknown": False},
         }},
         "controller_server": {"ros__parameters": {
-            "controller_frequency": 20.0, "odom_topic": "/odom_rf2o",
+            "controller_frequency": 20.0, "odom_topic": "/odom_rf2o", "failure_tolerance": 0.6,
             "enable_stamped_cmd_vel": False, "min_x_velocity_threshold": 0.001,
             "min_y_velocity_threshold": 0.001, "min_theta_velocity_threshold": 0.001,
             "progress_checker_plugins": ["progress_checker"], "goal_checker_plugins": ["goal_checker"],
             "controller_plugins": ["FollowPath"],
-            "progress_checker": {"plugin": "nav2_controller::SimpleProgressChecker",
-                                 "required_movement_radius": 0.10, "movement_time_allowance": 10.0},
+            "progress_checker": {"plugin": "nav2_controller::PoseProgressChecker",
+                                 "required_movement_radius": 0.06, "required_movement_angle": 0.10,
+                                 "movement_time_allowance": 3.0},
             "goal_checker": {"plugin": "nav2_controller::SimpleGoalChecker", "stateful": True,
                              "xy_goal_tolerance": 0.18, "yaw_goal_tolerance": 0.20},
             "FollowPath": {
@@ -86,6 +87,7 @@ def parameters(args, map_path):
         "bt_navigator": {"ros__parameters": {
             "global_frame": "map", "robot_base_frame": "base_link", "odom_topic": "/odom_rf2o",
             "default_nav_to_pose_bt_xml": str(Path(__file__).with_name("navigate.xml").resolve()),
+            "error_code_names": ["compute_path_error_code", "follow_path_error_code"],
             "transform_tolerance": 0.4, "navigators": ["navigate_to_pose"],
             "navigate_to_pose": {"plugin": "nav2_bt_navigator::NavigateToPoseNavigator"},
         }},

@@ -199,6 +199,8 @@ class PrototypeTest(unittest.TestCase):
             bridge.submit.assert_called_with("go", name, self.store.pose(name))
         driver.change("/api/stop", {})
         bridge.submit.assert_called_with("stop")
+        driver.change("/api/retry", {})
+        bridge.submit.assert_called_with("retry")
         x, y, heading = self.store.pose("a")
         bridge.snapshot.return_value = {"robot": (x, y, heading), "path": [(x, y)]}
         status = driver.status(operator=True)

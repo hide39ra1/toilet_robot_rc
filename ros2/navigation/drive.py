@@ -18,7 +18,7 @@ from server import make_server
 
 
 class DriveControls:
-    actions = frozenset(("/api/initial", "/api/go", "/api/stop"))
+    actions = frozenset(("/api/initial", "/api/go", "/api/stop", "/api/retry"))
 
     def __init__(self, store, live):
         self.store = store
@@ -44,8 +44,8 @@ class DriveControls:
 
     def change(self, endpoint, data):
         with self.lock:
-            if endpoint == "/api/stop":
-                self.live.submit("stop")
+            if endpoint in ("/api/stop", "/api/retry"):
+                self.live.submit(endpoint.rsplit("/", 1)[-1])
                 return
 
             name = "station" if endpoint == "/api/initial" else data["name"]
@@ -97,7 +97,7 @@ def main():
             source = args.map.resolve(strict=True)
             cleanup.enter_context(lock_map(source))
             store = MapStore.open_saved(source)
-            live = LiveNavigation(args, store.map_path)
+            live = LiveNavigation(args, store.map_path, store)
             app = DriveControls(store, live)
             server = cleanup.enter_context(make_server(app, args.port, "drive", app.status, app.scan))
             cleanup.enter_context(live)

@@ -1,10 +1,12 @@
 import importlib.util
 from pathlib import Path
-from struct import unpack
+from struct import pack, unpack
 import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+
+from recovery import escape_direction
 
 
 def load_live():
@@ -14,7 +16,7 @@ def load_live():
         "serial": "Serial",
         "action_msgs.msg": "GoalStatus",
         "geometry_msgs.msg": "PoseWithCovarianceStamped Twist",
-        "nav2_msgs.action": "NavigateToPose",
+        "nav2_msgs.action": "ComputePathToPose FollowPath NavigateToPose",
         "nav2_msgs.msg": "CollisionMonitorState",
         "nav2_msgs.srv": "ManageLifecycleNodes",
         "nav_msgs.msg": "Odometry Path",
@@ -29,6 +31,10 @@ def load_live():
     }
     modules = {name: SimpleNamespace(**{symbol: Mock() for symbol in names.split()})
                for name, names in imports.items()}
+    modules["action_msgs.msg"].GoalStatus = SimpleNamespace(STATUS_ABORTED=6, STATUS_SUCCEEDED=4)
+    modules["nav2_msgs.action"].FollowPath.Result = SimpleNamespace(
+        FAILED_TO_MAKE_PROGRESS=105, NO_VALID_CONTROL=106, PATIENCE_EXCEEDED=104)
+    modules["nav2_msgs.action"].ComputePathToPose.Result = SimpleNamespace(START_OCCUPIED=205, NO_VALID_PATH=208)
     modules["nav2_msgs.msg"].CollisionMonitorState = SimpleNamespace(STOP=1, DO_NOTHING=0)
     modules["geometry_msgs.msg"].Twist = lambda: SimpleNamespace(
         linear=SimpleNamespace(x=0.0, y=0.0), angular=SimpleNamespace(z=0.0))
@@ -48,7 +54,7 @@ live = load_live()
 
 class LiveTest(unittest.TestCase):
     def setUp(self):
-        args = SimpleNamespace(max_forward=.4, max_sideways=.3, max_turn=.5, min_pwm=0.0)
+        args = SimpleNamespace(max_forward=.4, max_sideways=.3, max_turn=.5, min_pwm=0.0, length=.6, width=.6)
         self.nav = live.LiveNavigation(args, Path("map.yaml"))
         self.nav.stack = Mock()
         self.nav.stack.poll.return_value = None
@@ -124,6 +130,92 @@ class LiveTest(unittest.TestCase):
         self.refresh_sensors(13.5)
         self.nav.step(13.5)
         self.assertTrue(self.nav.ready)
+
+    def test_stall_keeps_destination_for_retry_and_then_holds_after_the_limit(self):
+        goal = self.nav.goal
+        goal.pose = (2, 3, 0)
+        outcome = SimpleNamespace(status=6, result=SimpleNamespace(error_code=105, error_msg="stalled"))
+        with patch.object(live.time, "monotonic", return_value=10):
+            self.nav.result(goal, Mock(result=Mock(return_value=outcome)))
+        self.assertIs(self.nav.recovery_goal, goal)
+        self.nav.board.stop.assert_called_once_with()
+        self.nav.start_goal = Mock()
+        self.refresh_sensors(10.5)
+        self.nav.step(10.5)
+        self.nav.start_goal.assert_not_called()
+        self.refresh_sensors(11)
+        self.nav.step(11)
+        self.nav.start_goal.assert_called_once_with("a", goal.pose, 11)
+
+        self.nav.recovery_goal = goal
+        self.nav.retry_count = live.RECOVERY_ATTEMPTS
+        self.nav.start_goal.reset_mock()
+        self.nav.step(11.1)
+        self.assertIs(self.nav.recovery_goal, goal)
+        self.assertEqual(self.nav.state, "走行保留中")
+        self.nav.start_goal.assert_not_called()
+        self.assertTrue(self.nav.retry_available())
+        with patch.object(live.time, "monotonic", return_value=11.1):
+            self.nav.submit("retry")
+        self.nav.step(11.15)
+        self.nav.start_goal.assert_called_once_with("a", goal.pose, 11.15)
+
+    def test_wall_escape_moves_away_then_replans_the_same_destination(self):
+        goal = self.nav.goal
+        goal.pose = (2, 3, 0)
+        self.nav.odom_pose = (0, 0, 0)
+        self.nav.store = SimpleNamespace(resolution=.05, is_free=lambda *_: True,
+                                        cell_pose=lambda *_: {"column": 15, "row": 15, "heading": 0})
+        # Wall on the left with live returns on both sides of the proposed rightward direction.
+        points = [(0, .08), (.08, -.85), (-.08, -.85)]
+        self.nav.latest_collision_cloud = SimpleNamespace(
+            data=b"".join(pack("<fff", x, y, 0) for x, y in points))
+        self.nav.obstacle(SimpleNamespace(action_type=1, polygon_name="stop_zone"))
+        self.nav.step(10)
+        self.assertIs(self.nav.recovery_goal, goal)
+        self.nav.result(goal, None)
+        self.refresh_sensors(10.75)
+        self.nav.step(10.75)
+        self.nav.board.send.assert_called_once_with(b"NAV DRIVE 0 800 0\n", 10.75)
+        self.nav.odom_pose = (0, -.09, 0)
+        self.nav.step(10.8)
+        self.assertIsNone(self.nav.escape)
+        self.assertEqual(self.nav.board.stop.call_count, 2)
+        self.nav.board.send.assert_called_once()
+
+        self.nav.obstacle(SimpleNamespace(action_type=0, polygon_name=""))
+        self.nav.start_goal = Mock()
+        for now in (11.0, 11.25, 11.5, 11.75):
+            self.nav.browser_time = now
+            self.refresh_sensors(now)
+            self.nav.step(now)
+            self.nav.start_goal.assert_not_called()
+        self.refresh_sensors(12.0)
+        self.nav.step(12.0)
+        self.nav.start_goal.assert_called_once_with("a", goal.pose, 12.0)
+
+    def test_escape_rejects_a_new_live_obstacle_or_nonfree_map_cells(self):
+        points = [(0, .08), (.08, -.85), (-.08, -.85)]
+        store = SimpleNamespace(resolution=.05, is_free=lambda *_: True,
+                                cell_pose=lambda *_: {"column": 15, "row": 15, "heading": 0})
+        self.assertEqual(escape_direction(points, store, (0, 0, 0), .6, .6), (0, -1))
+        self.assertIsNone(escape_direction([*points, (0, -.51)], store, (0, 0, 0), .6, .6))
+        self.assertIsNone(escape_direction(points[:2], store, (0, 0, 0), .6, .6))
+        store.is_free = lambda column, row: row < 24
+        self.assertIsNone(escape_direction(points, store, (0, 0, 0), .6, .6))
+
+    def test_manual_input_cancels_a_destination_while_esp32_is_idle(self):
+        port = Mock()
+        port.read.return_value = (
+            b"RC: 1500 1750 996 996 1000 1000 | vx=+0.20 vy=+0.00 wz=+0.00 | SPEED=LOW "
+            b"| CH4=IGNORED CH5=OFF HORIZONTAL=LATERAL | INPUT=NONE CH=0\n")
+        with patch.object(live.serial, "Serial", return_value=port):
+            self.nav.board = live.Board("test")
+        self.nav.recovery_goal, self.nav.goal = self.nav.goal, None
+        self.nav.step(10)
+        self.assertIsNone(self.nav.recovery_goal)
+        self.assertEqual(self.nav.state, "停止")
+        port.write.assert_not_called()
 
     def test_operator_disconnect_stops_and_cancels_even_with_fresh_command(self):
         self.nav.browser_time = 7

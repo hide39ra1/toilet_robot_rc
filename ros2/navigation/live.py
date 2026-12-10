@@ -6,7 +6,8 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 import math
 from pathlib import Path
-from struct import pack
+import re
+from struct import iter_unpack, pack
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import RLock, Thread
@@ -17,7 +18,7 @@ import serial
 import yaml
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
-from nav2_msgs.action import NavigateToPose
+from nav2_msgs.action import ComputePathToPose, FollowPath, NavigateToPose
 from nav2_msgs.msg import CollisionMonitorState
 from nav2_msgs.srv import ManageLifecycleNodes
 from nav_msgs.msg import Odometry, Path as NavPath
@@ -32,6 +33,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 from nav_config import COLLISION_SCAN_MAX_AGE, COLLISION_SCAN_TOPIC, parameters
 from protocol import drive_command
+from recovery import ESCAPE_DISTANCE, ESCAPE_DURATION, ESCAPE_PWM, escape_direction
 from runtime import stop_ros_group
 from scan_view import projected_beams, scan_points
 
@@ -39,6 +41,8 @@ from scan_view import projected_beams, scan_points
 HERE = Path(__file__).resolve().parent
 COLLISION_CLEAR_SECONDS = 1.0
 SCAN_RECEIVE_TIMEOUT = 0.45
+RECOVERY_ATTEMPTS = 3
+RC_MOTION = re.compile(rb"^RC: .*? \| vx=([+-]\d+\.\d+) vy=([+-]\d+\.\d+) wz=([+-]\d+\.\d+) \|")
 
 
 def planar_pose(position, rotation):
@@ -85,11 +89,20 @@ class Board:
         finally:
             self.serial.close()
 
-    def poll(self, now):
-        if self.stage == "idle":
+    def poll(self, now, watch_manual=False):
+        if self.stage == "idle" and not watch_manual:
             return
         *lines, self.buffer = (self.buffer + self.serial.read(4096)).split(b"\n")
         self.buffer = self.buffer[-384:]
+        if watch_manual:
+            for line in reversed(lines):
+                match = RC_MOTION.match(line)
+                if match:
+                    if b"INPUT=NONE " in line and (b"CH5=ON " in line or any(map(float, match.groups()))):
+                        return "ラジコン操作で自動走行を停止しました"
+                    break
+        if self.stage == "idle":
+            return
         replies = {line.rstrip(b"\r") for line in lines}
         if b"AUTO STOPPED" in replies:
             return "ESP32で自動走行が解除されました。ラジコンを中立、CH5をOFFにして行き先を選び直してください"
@@ -118,28 +131,43 @@ class Goal:
     name: str
     sent: float
     handle: object = None
+    pose: tuple = None
+    origin: tuple = None
+
+
+@dataclass
+class Escape:
+    direction: tuple
+    origin: tuple
+    deadline: float
 
 
 class LiveNavigation:
-    def __init__(self, args, map_path):
+    def __init__(self, args, map_path, store=None):
         self.args, self.map_path = args, map_path
+        self.store = store
         self.limits = (args.max_forward, args.max_sideways, args.max_turn)
         self.lock = RLock()
         self.state = "起動中"
         self.detail = "LiDARとNav2の起動を待っています"
         self.pending = self.goal = self.initial_sent = None
+        self.recovery_goal = self.escape = None
+        self.retry_after = 0.0
+        self.retry_count = self.escape_count = 0
         self.retiring = set()
         self.command = self.position = self.confident = None
         self.path = []
         self.raw_scans = deque(maxlen=8)
         self.collision_scans = deque(maxlen=8)
         self.published_collision_frame = None
+        self.latest_collision_cloud = self.odom_pose = None
         self.scan_deadline = self.odom_time = self.command_time = self.browser_time = 0.0
         self.nav_checked = self.nav_requested = float("-inf")
         self.nav_state_request = None
         self.nav_start_request = self.nav_start_sent = None
         self.last_collision_check = float("-inf")
         self.block_reason = None
+        self.wall_blocked = False
         self.collision_clear = True
         self.collision_clear_since = None
         self.ready = self.faulted = False
@@ -254,6 +282,7 @@ class LiveNavigation:
                 continue
             self.collision_scan_pub.publish(cloud)
             self.published_collision_frame = frame
+            self.latest_collision_cloud = cloud
             self.scan_deadline = deadline
             return
 
@@ -295,8 +324,10 @@ class LiveNavigation:
         return {"state": "live", "points": scan_points(scan, mounting), "pose": pose}
 
     def odom(self, message):
-        if planar_pose(message.pose.pose.position, message.pose.pose.orientation):
+        pose = planar_pose(message.pose.pose.position, message.pose.pose.orientation)
+        if pose is not None:
             self.odom_time = time.monotonic()
+            self.odom_pose = pose
 
     def localize(self, message):
         cov = message.pose.covariance
@@ -310,6 +341,7 @@ class LiveNavigation:
     def obstacle(self, message):
         with self.lock:
             self.collision_clear = message.action_type != CollisionMonitorState.STOP
+            self.wall_blocked = not self.collision_clear and message.polygon_name == "stop_zone"
             if self.collision_clear:
                 return
             self.ready = False
@@ -337,14 +369,25 @@ class LiveNavigation:
 
     def snapshot(self):
         with self.lock:
+            destination = self.goal or self.recovery_goal
             return {"state": self.state, "detail": self.detail, "ready": self.ready and not self.faulted,
                     "initial_available": not self.faulted and self.initial_pose_pub.get_subscription_count() > 0,
-                    "busy": self.goal is not None or self.pending is not None or bool(self.retiring),
-                    "goal": self.goal.name if self.goal else None, "robot": self.position, "path": list(self.path)}
+                    "retry_available": self.retry_available(),
+                    "busy": destination is not None or self.pending is not None or bool(self.retiring),
+                    "goal": destination.name if destination else None, "robot": self.position, "path": list(self.path)}
+
+    def retry_available(self):
+        return (self.recovery_goal is not None and self.escape is None and self.pending is None
+                and not self.retiring and not self.faulted
+                and (self.state == "走行保留中"
+                     or self.state == "退避待ち" and self.escape_count >= RECOVERY_ATTEMPTS))
 
     def submit(self, action, name=None, pose=None):
         with self.lock:
-            if action != "stop" and (self.faulted or self.goal or self.pending or self.retiring):
+            if action == "retry":
+                if not self.retry_available():
+                    raise ValueError("再試行できる行き先がありません")
+            elif action != "stop" and (self.faulted or self.goal or self.recovery_goal or self.pending or self.retiring):
                 raise ValueError("停止してから次の操作を行ってください")
             if action == "go" and not self.ready:
                 raise ValueError("自己位置とLiDARを確認し、準備完了になってから発進してください")
@@ -377,7 +420,7 @@ class LiveNavigation:
         self.initial_pose_pub.publish(msg)
 
     def start_goal(self, name, pose, now):
-        goal = Goal(name, now)
+        goal = Goal(name, now, pose=pose, origin=self.position)
         self.goal = goal
         self.path, self.command = [], None
         self.state, self.detail = "経路計算中", ""
@@ -410,10 +453,27 @@ class LiveNavigation:
             outcome = future.result()
             if outcome and outcome.status == GoalStatus.STATUS_SUCCEEDED:
                 self.finish("到着", "", cancel=False)
+            elif outcome and outcome.status == GoalStatus.STATUS_ABORTED and outcome.result.error_code in (
+                    FollowPath.Result.FAILED_TO_MAKE_PROGRESS, FollowPath.Result.NO_VALID_CONTROL,
+                    FollowPath.Result.PATIENCE_EXCEEDED, ComputePathToPose.Result.START_OCCUPIED,
+                    ComputePathToPose.Result.NO_VALID_PATH):
+                self.postpone_goal(time.monotonic(), "経路再計算待ち", outcome.result.error_msg, cancel=False)
             else:
                 self.finish("停止", "経路を完了できませんでした。通路と自己位置を確認してください", cancel=False)
 
-    def finish(self, state, detail, cancel=True):
+    def postpone_goal(self, now, state, detail, cancel=True):
+        goal = self.goal
+        self.finish(state, detail, cancel, retain=goal.pose is not None)
+        if goal.pose is not None and not self.faulted:
+            if goal.origin is not None and self.position is not None:
+                before = math.dist(goal.origin[:2], goal.pose[:2])
+                after = math.dist(self.position[:2], goal.pose[:2])
+                if before - after >= 0.35:
+                    self.retry_count = self.escape_count = 0
+            self.recovery_goal = goal
+            self.retry_after = now + 0.7
+
+    def finish(self, state, detail, cancel=True, retain=False):
         try:
             if self.board:
                 self.board.stop()
@@ -423,6 +483,10 @@ class LiveNavigation:
         goal, self.goal = self.goal, None
         self.command = None
         self.path = []
+        self.escape = None
+        if not retain:
+            self.recovery_goal = None
+            self.retry_count = self.escape_count = 0
         if cancel and goal:
             self.retiring.add(goal)
             if goal.handle:
@@ -432,6 +496,63 @@ class LiveNavigation:
                     detail = f"{detail} Nav2の目標を取り消せませんでした: {error}"
                     self.faulted = True
         self.state, self.detail = state, detail
+
+    def stop_escape(self, now):
+        if self.escape is not None:
+            self.board.stop()
+            self.escape = None
+            self.retry_after = now + 0.7
+
+    def recover_destination(self, now, sensors_ready):
+        if now - self.browser_time > 2.0:
+            self.finish("停止", "ブラウザとの通信が途切れました")
+            return
+        if self.retiring or not sensors_ready:
+            self.stop_escape(now)
+            self.state, self.detail = "復帰待ち", "行き先を保持し、停止とセンサーの確認を待っています"
+            return
+        if self.ready:
+            self.stop_escape(now)
+            if self.retry_count >= RECOVERY_ATTEMPTS:
+                self.state, self.detail = "走行保留中", "行き先を保持しています。機体と通路を確認してください"
+            elif now >= self.retry_after:
+                goal, self.recovery_goal = self.recovery_goal, None
+                self.retry_count += 1
+                self.start_goal(goal.name, goal.pose, now)
+            return
+
+        if not self.wall_blocked or self.odom_pose is None or self.latest_collision_cloud is None:
+            self.stop_escape(now)
+            self.state, self.detail = "保護範囲確認中", self.block_reason
+            return
+        if self.escape is None and (now < self.retry_after or self.escape_count >= RECOVERY_ATTEMPTS):
+            self.state, self.detail = "退避待ち", "行き先を保持しています。保護範囲が空くまで停止します"
+            return
+        if self.escape:
+            x, y, yaw = self.odom_pose
+            ox, oy, initial_yaw = self.escape.origin
+            if (now >= self.escape.deadline or math.hypot(x - ox, y - oy) >= ESCAPE_DISTANCE
+                    or abs(math.remainder(yaw - initial_yaw, math.tau)) >= 0.10):
+                self.stop_escape(now)
+                return
+        points = [(x, y) for x, y, _ in iter_unpack("<fff", self.latest_collision_cloud.data)]
+        dimensions = (self.args.length, self.args.width)
+        if self.escape:
+            direction = escape_direction(points, self.store, self.position, *dimensions,
+                                         directions=(self.escape.direction,))
+        else:
+            direction = escape_direction(points, self.store, self.position, *dimensions)
+        if direction is None:
+            self.stop_escape(now)
+            self.state, self.detail = "退避待ち", "安全に離れられる方向が確認できるまで、行き先を保持します"
+            return
+        if self.escape is None:
+            self.escape = Escape(direction, self.odom_pose, now + ESCAPE_DURATION)
+            self.escape_count += 1
+        velocity = (direction[0] * self.limits[0] * ESCAPE_PWM,
+                    direction[1] * self.limits[1] * ESCAPE_PWM, 0)
+        self.board.send(drive_command(velocity, self.limits), now)
+        self.state, self.detail = "退避中", "壁から離れてから、同じ行き先への経路を計算し直します"
 
     def update_position(self):
         try:
@@ -490,7 +611,7 @@ class LiveNavigation:
             return
         if self.stack.poll() is not None:
             raise OSError("ROS 2の起動が終了しました。navigation.logを確認してください")
-        stop_reason = self.board.poll(now)
+        stop_reason = self.board.poll(now, watch_manual=self.recovery_goal is not None)
         if stop_reason:
             self.finish("停止", stop_reason)
         self.update_position()
@@ -506,6 +627,10 @@ class LiveNavigation:
             action, name, pose = request
             if action == "stop":
                 self.finish("停止", "ブラウザから停止しました")
+            elif action == "retry":
+                if self.recovery_goal is not None:
+                    self.retry_count = self.escape_count = 0
+                    self.retry_after = now
             elif action == "initial":
                 self.initialize(pose, now)
             elif self.ready:
@@ -517,6 +642,9 @@ class LiveNavigation:
             if nav_active and now - self.last_collision_check >= 0.2:
                 self.last_collision_check = now
                 self.collision_check_pub.publish(Twist())
+            if self.recovery_goal is not None:
+                self.recover_destination(now, sensors_ready)
+                return
             if self.state in ("起動中", "初期位置待ち", "位置確認中", "保護範囲確認中", "待機中"):
                 if self.ready:
                     self.state, self.detail = "待機中", ""
@@ -536,7 +664,10 @@ class LiveNavigation:
         elif not nav_active:
             self.finish("停止", "Nav2が停止しました。navigation.logを確認してください")
         elif self.block_reason:
-            self.finish("保護範囲確認中", self.block_reason)
+            if self.wall_blocked:
+                self.postpone_goal(now, "保護範囲確認中", self.block_reason)
+            else:
+                self.finish("保護範囲確認中", self.block_reason)
         elif not self.ready:
             self.finish("停止", "自己位置またはLiDARの更新が途切れました")
         elif self.command is None:

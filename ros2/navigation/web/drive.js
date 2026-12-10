@@ -110,6 +110,7 @@ function refresh() {
     return p && grid[p.row * map.width + p.column] === 0;
   };
   $("initial").disabled = busy || !status?.initial_available || !available("station");
+  $("retry").hidden = !status?.retry_available;
   for (const button of destinationButtons) {
     const name = button.dataset.go;
     button.disabled = busy || !allowed || !available(name);
@@ -119,6 +120,7 @@ function refresh() {
 
 $("initial").addEventListener("click", () => operation(() => api("/api/initial", {}), "初期位置を指定しました"));
 $("stop").addEventListener("click", () => operation(() => api("/api/stop", {}), "停止を要求しました"));
+$("retry").addEventListener("click", () => operation(() => api("/api/retry", {}), "同じ行き先への再試行を要求しました"));
 for (const button of destinationButtons) {
   button.addEventListener("click", () => {
     const name = button.dataset.go;
