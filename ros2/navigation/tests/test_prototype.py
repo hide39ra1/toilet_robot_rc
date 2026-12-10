@@ -15,6 +15,7 @@ import yaml
 from calibrate import measured_speed, read_speeds
 from drive import DriveControls, main as drive_main
 from edit_map import MapEditor, main as editor_main
+from launchers import ROS_SHELL, desktop_argument, install, launch
 from map_store import FREE, WALL, UNKNOWN, MapStore, lock_map, read_pgm
 from nav_config import parameters
 from protocol import drive_command
@@ -76,6 +77,41 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(reloaded.cells[45], WALL)
         self.assertEqual(reloaded.goals["a"]["column"], 6)
         self.assertEqual(reloaded.goals["b"], self.store.goals["b"])
+
+    def test_install_creates_two_desktop_launchers_for_same_saved_map(self):
+        data = self.root / "desktop-data"
+        desktop = self.root / "Desktop"
+        desktop.mkdir()
+        args = SimpleNamespace(map=self.store.map_path, length=.60, width=.60,
+                               stop_margin=.20, ros_workspace=self.root / "ros workspace")
+        with patch("launchers.shutil.which", return_value="/usr/bin/command"), \
+                patch("launchers.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=str(desktop))), \
+                patch.dict("launchers.os.environ", {"XDG_DATA_HOME": str(data)}), patch("builtins.print"):
+            self.assertEqual(install(args), 0)
+        edit, drive = ((data / "applications" / name).read_text(encoding="utf-8")
+                       for name in ("toilet-robot-map.desktop", "toilet-robot-drive.desktop"))
+        self.assertIn(' "edit" "--map" ' + desktop_argument(self.store.map_path), edit)
+        self.assertIn(' "drive" "--map" ' + desktop_argument(self.store.map_path), drive)
+        self.assertIn('"--stop-margin" "0.2"', drive)
+        self.assertEqual((desktop / "toilet-robot-drive.desktop").read_text(encoding="utf-8"), drive)
+        self.assertEqual(desktop_argument("/a b/50%$"), r'"/a b/50%%\\$"')
+
+    def test_drive_launcher_loads_ros_and_opens_browser_for_ready_server(self):
+        process, browser = MagicMock(), Mock()
+        process.__enter__.return_value = process
+        process.stdout = ["地点指定走行 http://127.0.0.1:8788  読み込んだ地図: saved\n"]
+        process.wait.return_value = 0
+        args = SimpleNamespace(mode="drive", map=self.store.map_path, length=.60, width=.60,
+                               stop_margin=.20, ros_workspace=self.root)
+        calibration = self.root / "speeds.json"
+        calibration.touch()
+        with patch("launchers.CALIBRATION_PATH", calibration), \
+                patch("launchers.subprocess.Popen", side_effect=[process, browser]) as popen, patch("builtins.print"):
+            self.assertEqual(launch(args), 0)
+        command = popen.call_args_list[0].args[0]
+        self.assertEqual(command[:3], ["bash", "-c", ROS_SHELL])
+        self.assertEqual(command[-2:], ["--stop-margin", "0.2"])
+        self.assertEqual(popen.call_args_list[1].args[0], ["xdg-open", "http://127.0.0.1:8788"])
 
     def test_drive_controls_pass_destinations_and_stop_to_navigation(self):
         bridge = Mock()
