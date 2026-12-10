@@ -105,13 +105,13 @@ class MapStore:
                          for value in range(maximum + 1)]
         classes = bytes(WALL if value >= occupied else FREE if value <= free else UNKNOWN
                         for value in probabilities)
-        self.original = bytes(pixels).translate(classes.ljust(256, b"\x02"))
         source_id = hashlib.sha256(metadata + b"\0" + picture).hexdigest()[:20]
         self.directory = Path(root).resolve() / source_id
         self.directory.mkdir(parents=True, exist_ok=True)
         self.map_path = self.directory / "map.yaml"
         self.goals_path = self.directory / "stations.json"
-        self.cells = self.original
+        self.cells = bytes(pixels).translate(classes.ljust(256, b"\x02"))
+        self.editable = True
         self.revision = ""
         if not self.map_path.exists():
             with lock_map(self.map_path):
@@ -120,13 +120,14 @@ class MapStore:
         self.reload()
 
     @classmethod
-    def open_saved(cls, path):
-        """Load the editor's output without creating or updating the map or stations."""
+    def open_saved(cls, path, *, editable=False):
+        """Open the existing map and stations in place."""
         store = cls.__new__(cls)
         store.source = store.map_path = Path(path).resolve(strict=True)
         store.directory = store.map_path.parent
         store.goals_path = store.directory / "stations.json"
-        store.original = None
+        store.width = None
+        store.editable = editable
         store.reload()
         return store
 
@@ -139,11 +140,11 @@ class MapStore:
             raise ValueError("地図編集用が保存した map.yaml を選んでください")
         width, height, maximum, encoded = read_pgm((self.directory / saved["image"]).read_bytes())
         geometry = (width, height, float(saved["resolution"]), tuple(map(float, saved["origin"])))
-        if self.original is not None and geometry != (self.width, self.height, self.resolution, self.origin):
-            raise ValueError("編集済み地図の寸法または原点が元の地図と一致しません")
-        if (maximum != 255 or self.original is None and (
+        if self.width is not None and geometry != (self.width, self.height, self.resolution, self.origin):
+            raise ValueError("編集済み地図の寸法または原点が読み込み時の地図と一致しません")
+        if (maximum != 255 or
                 not math.isfinite(geometry[2]) or geometry[2] <= 0
-                or len(geometry[3]) != 3 or not all(map(math.isfinite, geometry[3])))):
+                or len(geometry[3]) != 3 or not all(map(math.isfinite, geometry[3]))):
             raise ValueError("編集済み地図の画像または座標が不正です")
         decoding = {254: FREE, 0: WALL, 128: UNKNOWN}
         try:
@@ -160,7 +161,7 @@ class MapStore:
             raise ValueError("stations.json の内容が不正です")
 
     def save_map(self, cells):
-        if self.original is None:
+        if not self.editable:
             raise ValueError("地図の変更は地図編集用で行ってください")
         if len(cells) != self.width * self.height or any(value > UNKNOWN for value in cells):
             raise ValueError("セルは通行可・壁・未確認のいずれかにしてください")
@@ -176,7 +177,7 @@ class MapStore:
         self.cells, self.revision = cells, digest
 
     def save_goal(self, name, column, row, heading):
-        if self.original is None:
+        if not self.editable:
             raise ValueError("地点の変更は地図編集用で行ってください")
         if name not in STATIONS or type(column) is not int or type(row) is not int:
             raise ValueError("地点とセルを確認してください")

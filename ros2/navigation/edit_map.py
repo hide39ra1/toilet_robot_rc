@@ -51,6 +51,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     maps = parser.add_mutually_exclusive_group(required=True)
     maps.add_argument("--map", type=Path, help="original ROS map.yaml from the mapper")
+    maps.add_argument("--saved", type=Path, help="resume editing a saved map.yaml and its stations")
     maps.add_argument("--demo", action="store_true", help="open the sample map")
     parser.add_argument("--data", type=Path, default=Path.home() / ".toilet-robot-navigation")
     parser.add_argument("--port", type=int, default=8787)
@@ -63,7 +64,8 @@ def main():
             if args.demo:
                 directory = Path(cleanup.enter_context(TemporaryDirectory(prefix="rover-demo-")))
                 source = demo_map(directory)
-            store = MapStore(source, args.data)
+            store = (MapStore.open_saved(args.saved, editable=True) if args.saved
+                     else MapStore(source, args.data))
             if args.demo and not store.goals:
                 with lock_map(store.map_path):
                     store.reload()

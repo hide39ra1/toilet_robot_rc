@@ -18,6 +18,12 @@
 
 元の地図は保存したまま、編集済みの `map.yaml`・PGMと `stations.json` を既定で `~/.toilet-robot-navigation/地図ごとのID/` に保存します。編集済み地図のパスは編集画面の上部と端末に表示されます。別のPCで走行用を起動するときは、編集済み地図のフォルダごとJetsonにコピーしてください。縮尺と座標原点は元の地図を使います。
 
+### 保存済みの地図を再編集する
+
+走行用を終了し、地図編集画面に表示されていた保存済みの `map.yaml` を `--saved` に指定します。地図と登録した地点は同じ保存先から開き、編集後もその保存先を使います。
+
+    python3 ros2/navigation/edit_map.py --saved /path/to/saved/map.yaml
+
 ## Jetsonで地点指定走行を起動する
 
 ROS 2 Jazzyの環境と、ビルド済みの `toilet_robot_mapping`、`sllidar_ros2`、`rf2o_laser_odometry` を読み込みます。Navigation2（NavFn、DWB、AMCL、Collision Monitorを含む）、`python3-yaml`、`python3-serial` が必要です。ESP32には同じ版のファームウェアを `floor-trial` タスクで書き込みます。

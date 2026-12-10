@@ -14,7 +14,7 @@ import yaml
 
 from calibrate import measured_speed, read_speeds
 from drive import DriveControls, main as drive_main
-from edit_map import MapEditor
+from edit_map import MapEditor, main as editor_main
 from map_store import FREE, WALL, UNKNOWN, MapStore, lock_map, read_pgm
 from nav_config import parameters
 from protocol import drive_command
@@ -58,6 +58,24 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(config["origin"], [1, 2, .5])
         self.assertEqual(read_pgm((reloaded.directory / config["image"]).read_bytes())[-1][44:47],
                          bytes([254, 0, 128]))
+
+    def test_editor_reopens_saved_map_and_updates_same_files(self):
+        server = MagicMock()
+        args = ["edit_map.py", "--saved", str(self.store.map_path)]
+        with patch.object(sys, "argv", args), patch("edit_map.make_server", return_value=server) as make, \
+                patch("builtins.print"):
+            self.assertEqual(editor_main(), 0)
+        editor = make.call_args.args[0]
+        cells = bytearray(editor.store.cells)
+        cells[45] = WALL
+        editor.change("/api/map", {"revision": editor.store.revision,
+                                   "cells": base64.b64encode(cells).decode()})
+        editor.change("/api/station", {"revision": editor.store.revision,
+                                       "name": "a", "column": 6, "row": 3, "heading": .2})
+        reloaded = MapStore.open_saved(self.store.map_path)
+        self.assertEqual(reloaded.cells[45], WALL)
+        self.assertEqual(reloaded.goals["a"]["column"], 6)
+        self.assertEqual(reloaded.goals["b"], self.store.goals["b"])
 
     def test_drive_controls_pass_destinations_and_stop_to_navigation(self):
         bridge = Mock()
