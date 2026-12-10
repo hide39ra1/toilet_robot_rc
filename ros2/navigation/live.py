@@ -33,7 +33,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 from nav_config import COLLISION_SCAN_MAX_AGE, COLLISION_SCAN_TOPIC, parameters
 from protocol import drive_command
-from recovery import ALIGN_PWM, ESCAPE_DISTANCE, ESCAPE_DURATION, ESCAPE_PWM, alignment_direction, approach_hits, escape_direction
+from recovery import ESCAPE_DISTANCE, ESCAPE_DURATION, ESCAPE_PWM, alignment_direction, approach_hits, escape_direction
 from runtime import stop_ros_group
 from scan_view import projected_beams, scan_points
 
@@ -380,7 +380,7 @@ class LiveNavigation:
                                             self.position, self.goal.pose, self.args.length, self.args.width)
             if direction is not None:
                 message = Twist()
-                message.linear.y = direction[1] * self.limits[1] * ALIGN_PWM
+                message.linear.y = direction[1] * self.limits[1]
                 self.alignment_active = True
         self.collision_check_pub.publish(message)
 
@@ -743,7 +743,6 @@ class LiveNavigation:
                 self.postpone_goal(now, "障害物接近で停止", "現在の指令で保護範囲に入りそうです",
                                    approach=self.command)
                 return
-            min_pwm = min(self.args.min_pwm, ALIGN_PWM) if self.alignment_active else self.args.min_pwm
-            self.board.send(drive_command(self.command, self.limits, min_pwm), now)
+            self.board.send(drive_command(self.command, self.limits, self.args.min_pwm), now)
             if self.board.stage == "ready":
                 self.state = "横移動で位置合わせ中" if self.alignment_active else "走行中"

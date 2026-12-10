@@ -87,18 +87,17 @@ class LiveTest(unittest.TestCase):
         self.nav.goal.pose = (.02, -.22, 1.2)
         self.nav.ready = True
         self.nav.command = None
-        self.nav.args.min_pwm = 1.0
         command = live.Twist()
         command.angular.z = .2
         with patch.object(live.time, "monotonic", return_value=10):
             self.nav.controller_velocity(command)
             corrected = self.nav.collision_check_pub.publish.call_args.args[0]
-            self.assertEqual((corrected.linear.x, corrected.linear.y, corrected.angular.z), (0, -.24, 0))
+            self.assertEqual((corrected.linear.x, corrected.linear.y, corrected.angular.z), (0, -.3, 0))
             self.nav.step(10)
             self.nav.board.send.assert_not_called()
             self.nav.velocity(corrected)
             self.nav.step(10)
-        self.nav.board.send.assert_called_once_with(b"NAV DRIVE 0 800 0\n", 10)
+        self.nav.board.send.assert_called_once_with(b"NAV DRIVE 0 1000 0\n", 10)
         self.assertEqual(self.nav.state, "横移動で位置合わせ中")
 
     def test_alignment_requires_lateral_clearance_and_preserves_stop_and_final_yaw(self):
