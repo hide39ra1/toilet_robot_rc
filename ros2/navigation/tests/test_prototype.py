@@ -2,6 +2,7 @@ import base64
 from http.client import HTTPConnection
 import json
 import math
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -111,6 +112,21 @@ class PrototypeTest(unittest.TestCase):
                                   SimpleNamespace(returncode=0), SimpleNamespace(returncode=1)]
             self.assertIsNone(pick_map("drive", None))
             self.assertEqual(dialog.call_args_list[1].args[0][:2], ["zenity", "--error"])
+
+    def test_both_pickers_start_at_latest_saved_file(self):
+        saved = self.root / ".toilet-robot-navigation"
+        for folder, time in (("old", 1000), ("latest", 2000)):
+            entry = saved / folder / "map.yaml"
+            entry.parent.mkdir(parents=True)
+            entry.touch()
+            os.utime(entry, (time, time))
+        for mode in ("edit", "drive"):
+            with patch("launchers.Path.home", return_value=self.root), \
+                    patch("launchers.shutil.which", return_value="zenity"), \
+                    patch("launchers.subprocess.run", return_value=SimpleNamespace(returncode=1)) as dialog:
+                self.assertIsNone(pick_map(mode, None))
+                command = dialog.call_args.args[0]
+                self.assertEqual(command[command.index("--filename") + 1], str(saved / "latest" / "map.yaml"))
 
     def test_drive_launcher_loads_ros_and_opens_browser_for_ready_server(self):
         process, browser = MagicMock(), Mock()

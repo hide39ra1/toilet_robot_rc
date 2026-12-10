@@ -78,20 +78,22 @@ def pick_map(mode, initial):
     zenity = shutil.which("zenity")
     if zenity is None:
         raise OSError("ファイル選択にZenityが必要です。sudo apt install zenity を実行してください")
-    saved_root = Path.home() / ".toilet-robot-navigation"
-    folder = saved_root if mode == "drive" and saved_root.is_dir() else Path.home()
-    filename = str(initial) if initial and initial.is_file() else str(folder) + "/"
+    if initial is None or not initial.is_file():
+        saved_root = Path.home() / ".toilet-robot-navigation"
+        maps = (path for path in saved_root.glob("*/map.yaml") if path.is_file())
+        initial = max(maps, key=lambda path: path.stat().st_mtime_ns, default=None)
+    filename_args = ["--filename", str(initial)] if initial else []
     title = "編集する元の地図または編集済み地図を選択" if mode == "edit" else "走行に使う編集済み地図を選択"
     while True:
         result = subprocess.run(
-            [zenity, "--file-selection", "--title", title, "--filename", filename,
+            [zenity, "--file-selection", "--title", title, *filename_args,
              "--file-filter=地図のYAML | *.yaml *.yml"], capture_output=True, encoding="utf-8")
         if result.returncode == 1:
             return None
         if result.returncode:
             raise OSError(result.stderr.strip() or "ファイル選択画面を開けませんでした")
         selected = Path(result.stdout.rstrip("\r\n"))
-        filename = str(selected)
+        filename_args = ["--filename", str(selected)]
         try:
             selected = selected.resolve(strict=True)
             try:
