@@ -54,9 +54,14 @@ class LiveTest(unittest.TestCase):
         self.nav.collision_check_pub = Mock()
         self.nav.update_position = Mock()
         self.nav.position, self.nav.confident, self.nav.initial_sent = (1, 2, 0), True, 8
-        self.nav.scan_time = self.nav.odom_time = self.nav.browser_time = 10
+        self.refresh_sensors(10)
+        self.nav.browser_time = 10
         self.nav.goal = live.Goal("a", 9, Mock())
         self.nav.command, self.nav.command_time = (.2, 0, 0), 10
+
+    def refresh_sensors(self, now):
+        self.nav.scan_deadline = now + .45
+        self.nav.odom_time = now
 
     def test_obstacle_stops_motion_and_clearing_it_requires_a_new_goal(self):
         self.nav.step(10)
@@ -80,11 +85,11 @@ class LiveTest(unittest.TestCase):
         self.nav.obstacle(SimpleNamespace(action_type=0, polygon_name=""))
         self.nav.result(goal, None)
         for now in (10.25, 10.5, 10.75, 11.0):
-            self.nav.scan_time = self.nav.odom_time = now
+            self.refresh_sensors(now)
             self.nav.step(now)
             self.assertEqual(self.nav.state, "保護範囲確認中")
             self.assertFalse(self.nav.ready)
-        self.nav.scan_time = self.nav.odom_time = 11.25
+        self.refresh_sensors(11.25)
         self.nav.step(11.25)
         self.assertEqual(self.nav.state, "待機中")
         self.assertTrue(self.nav.ready)
@@ -97,7 +102,7 @@ class LiveTest(unittest.TestCase):
         clear = SimpleNamespace(action_type=0, polygon_name="")
         for now in (10.0, 10.5, 11.0):
             self.nav.obstacle(stop)
-            self.nav.scan_time = self.nav.odom_time = now
+            self.refresh_sensors(now)
             self.nav.step(now)
             self.assertIn("座標変換", self.nav.detail)
             self.nav.obstacle(clear)
@@ -105,14 +110,14 @@ class LiveTest(unittest.TestCase):
             self.assertEqual(self.nav.state, "保護範囲確認中")
             self.assertFalse(self.nav.ready)
 
-        self.nav.scan_time = self.nav.odom_time = 11.75
+        self.refresh_sensors(11.75)
         self.nav.step(11.75)
         self.assertFalse(self.nav.ready)
         self.nav.step(12.25)  # Stale LiDAR interrupts the clearance interval.
-        self.nav.scan_time = self.nav.odom_time = 12.5
+        self.refresh_sensors(12.5)
         self.nav.step(12.5)
         self.assertFalse(self.nav.ready)
-        self.nav.scan_time = self.nav.odom_time = 13.5
+        self.refresh_sensors(13.5)
         self.nav.step(13.5)
         self.assertTrue(self.nav.ready)
 
@@ -126,11 +131,37 @@ class LiveTest(unittest.TestCase):
         self.assertIn("ブラウザ", self.nav.detail)
 
     def test_lidar_disconnect_stops_without_resending_the_last_command(self):
-        self.nav.scan_time = 9
+        self.nav.scan_deadline = 9.45
         self.nav.step(10)
         self.nav.board.stop.assert_called_once_with()
         self.nav.board.send.assert_not_called()
         self.assertIn("LiDAR", self.nav.detail)
+
+    def test_scan_uses_the_shorter_of_measurement_and_receive_deadlines(self):
+        reading = SimpleNamespace(header=SimpleNamespace(stamp=object()),
+                                  range_min=.1, range_max=4.0, ranges=[2.0])
+        self.nav.node = Mock()
+        self.nav.node.get_clock.return_value.now.return_value.nanoseconds = 2_000_000_000
+        with patch.object(live.time, "monotonic", return_value=10), \
+                patch.object(live.Time, "from_msg") as get_stamp:
+            get_stamp.return_value.nanoseconds = 1_900_000_000
+            self.nav.scan(reading)
+            self.assertAlmostEqual(self.nav.scan_deadline, 10.45)
+
+            get_stamp.return_value.nanoseconds = 1_388_000_000  # 612 ms observed on the Jetson.
+            self.nav.scan(reading)
+            self.assertAlmostEqual(self.nav.scan_deadline, 10.088)
+
+            for rejected_stamp in (1_299_000_000, 2_010_000_000, 0):
+                get_stamp.return_value.nanoseconds = rejected_stamp
+                self.nav.scan(reading)
+                self.assertAlmostEqual(self.nav.scan_deadline, 10.088)
+        self.nav.step(10.05)
+        self.nav.board.send.assert_called_once_with(b"NAV DRIVE 500 0 0\n", 10.05)
+        self.nav.board.send.reset_mock()
+        self.nav.step(10.1)
+        self.nav.board.stop.assert_called_once_with()
+        self.nav.board.send.assert_not_called()
 
     def test_lidar_snapshot_keeps_live_points_when_map_transform_is_unavailable(self):
         stamp = SimpleNamespace(nanoseconds=100)

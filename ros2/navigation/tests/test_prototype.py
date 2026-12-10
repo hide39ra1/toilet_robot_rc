@@ -327,8 +327,11 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(config["map_server"]["ros__parameters"]["yaml_filename"], str(self.store.map_path))
         self.assertEqual(config["controller_server"]["ros__parameters"]["FollowPath"]["min_vel_x"], 0.0)
         self.assertFalse(config["planner_server"]["ros__parameters"]["GridBased"]["allow_unknown"])
-        self.assertEqual(config["collision_monitor"]["ros__parameters"]["scan"]["topic"], "/scan")
-        region = config["collision_monitor"]["ros__parameters"]["stop_zone"]["points"]
+        collision = config["collision_monitor"]["ros__parameters"]
+        self.assertEqual(collision["scan"]["topic"], "/scan")
+        self.assertEqual(collision["source_timeout"], .70)
+        self.assertNotIn("source_timeout", collision["scan"])
+        region = collision["stop_zone"]["points"]
         self.assertEqual(yaml.safe_load(region), [[.10, .10], [.10, -.40], [-.40, -.40], [-.40, .10]])
         footprint = config["local_costmap"]["local_costmap"]["ros__parameters"]["footprint"]
         self.assertEqual(yaml.safe_load(footprint), [[.30, .30], [.30, -.30], [-.30, -.30], [-.30, .30]])

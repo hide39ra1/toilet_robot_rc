@@ -28,7 +28,7 @@ from sensor_msgs.msg import LaserScan
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from nav_config import parameters
+from nav_config import COLLISION_SCAN_MAX_AGE, parameters
 from protocol import drive_command
 from runtime import stop_ros_group
 from scan_view import scan_points
@@ -36,6 +36,7 @@ from scan_view import scan_points
 
 HERE = Path(__file__).resolve().parent
 COLLISION_CLEAR_SECONDS = 1.0
+SCAN_RECEIVE_TIMEOUT = 0.45
 
 
 def planar_pose(position, rotation):
@@ -112,7 +113,7 @@ class LiveNavigation:
         self.command = self.position = self.confident = None
         self.path = []
         self.raw_scans = deque(maxlen=8)
-        self.scan_time = self.odom_time = self.command_time = self.browser_time = 0.0
+        self.scan_deadline = self.odom_time = self.command_time = self.browser_time = 0.0
         self.nav_checked = self.nav_requested = float("-inf")
         self.nav_state_request = None
         self.nav_start_request = self.nav_start_sent = None
@@ -193,8 +194,15 @@ class LiveNavigation:
                 self.finish("停止", str(error))
 
     def scan(self, message):
-        if any(message.range_min <= value <= message.range_max for value in message.ranges):
-            self.scan_time = time.monotonic()
+        received = time.monotonic()
+        stamp = Time.from_msg(message.header.stamp).nanoseconds
+        age = (self.node.get_clock().now().nanoseconds - stamp) / 1e9
+        if stamp <= 0 or not 0 <= age < COLLISION_SCAN_MAX_AGE:
+            return
+        if any(math.isfinite(value) and 0 < value and message.range_min <= value <= message.range_max
+               for value in message.ranges):
+            # Respect both the arrival timeout and the measurement's remaining lifespan.
+            self.scan_deadline = received + min(SCAN_RECEIVE_TIMEOUT, COLLISION_SCAN_MAX_AGE - age)
 
     def raw_scan(self, message):
         with self.lock:
@@ -431,7 +439,7 @@ class LiveNavigation:
             raise OSError("ROS 2の起動が終了しました。navigation.logを確認してください")
         self.board.poll(now)
         self.update_position()
-        sensors = now - self.scan_time < 0.45 and now - self.odom_time < 0.65
+        sensors = now < self.scan_deadline and now - self.odom_time < 0.65
         localized = self.initial_sent is not None and self.position is not None and self.confident is not None and sensors
         nav_active = self.start_navigation_when_localized(now, localized)
         sensors_ready = localized and self.confident and nav_active
