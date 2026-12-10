@@ -16,6 +16,7 @@ from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
 from nav2_msgs.action import NavigateToPose
 from nav2_msgs.msg import CollisionMonitorState
+from nav2_msgs.srv import ManageLifecycleNodes
 from nav_msgs.msg import Odometry, Path as NavPath
 from rclpy.action import ActionClient
 from rclpy.executors import SingleThreadedExecutor
@@ -110,6 +111,7 @@ class LiveNavigation:
         self.scan_time = self.odom_time = self.command_time = self.browser_time = 0.0
         self.nav_checked = self.nav_requested = float("-inf")
         self.nav_state_request = None
+        self.nav_start_request = self.nav_start_sent = None
         self.blocked = self.ready = self.faulted = False
         self.board = self.stack = self.executor = self.thread = self.node = self.temporary = None
         self.initialized = False
@@ -132,6 +134,7 @@ class LiveNavigation:
             self.node = rclpy.create_node("toilet_navigation_operator")
             self.client = ActionClient(self.node, NavigateToPose, "/navigate_to_pose")
             self.nav_state = self.node.create_client(Trigger, "/lifecycle_manager/is_active")
+            self.nav_start = self.node.create_client(ManageLifecycleNodes, "/lifecycle_manager/manage_nodes")
             self.initial_pose_pub = self.node.create_publisher(PoseWithCovarianceStamped, "/initialpose", 10)
             self.tf = Buffer()
             self.tf_listener = TransformListener(self.tf, self.node)
@@ -208,6 +211,7 @@ class LiveNavigation:
     def snapshot(self):
         with self.lock:
             return {"state": self.state, "detail": self.detail, "ready": self.ready and not self.faulted,
+                    "initial_available": not self.faulted and self.initial_pose_pub.get_subscription_count() > 0,
                     "busy": self.goal is not None or self.pending is not None or bool(self.retiring),
                     "goal": self.goal.name if self.goal else None, "robot": self.position, "path": list(self.path)}
 
@@ -217,6 +221,8 @@ class LiveNavigation:
                 raise ValueError("停止してから次の操作を行ってください")
             if action == "go" and not self.ready:
                 raise ValueError("自己位置とLiDARを確認し、準備完了になってから発進してください")
+            if action == "initial" and self.initial_pose_pub.get_subscription_count() == 0:
+                raise ValueError("AMCLの起動後に初期位置を設定してください")
             self.pending = (action, name, pose)
             self.browser_time = time.monotonic()
 
@@ -334,6 +340,24 @@ class LiveNavigation:
             self.nav_state_request = self.nav_state.call_async(Trigger.Request())
         return now - self.nav_checked <= 1.5 and self.client.server_is_ready()
 
+    def start_navigation_when_localized(self, now, localized):
+        # The planner's costmap needs map -> base_link from AMCL before activation.
+        if self.nav_start_sent is None and localized and self.nav_start.service_is_ready():
+            request = ManageLifecycleNodes.Request()
+            request.command = ManageLifecycleNodes.Request.STARTUP
+            self.nav_start_request = self.nav_start.call_async(request)
+            self.nav_start_sent = now
+        if self.nav_start_request is not None:
+            if not self.nav_start_request.done():
+                if now - self.nav_start_sent > 90:
+                    raise RuntimeError("Nav2の経路計画の起動がタイムアウトしました。navigation.logを確認してください")
+                return False
+            result = self.nav_start_request.result()
+            if result is None or not result.success:
+                raise RuntimeError("Nav2の経路計画を起動できませんでした。navigation.logを確認してください")
+            self.nav_start_request = None
+        return self.nav_start_sent is not None and self.navigation_active(now)
+
     def step(self, now):
         if self.faulted:
             return
@@ -342,9 +366,9 @@ class LiveNavigation:
         self.board.poll(now)
         self.update_position()
         sensors = now - self.scan_time < 0.45 and now - self.odom_time < 0.65
-        nav_active = self.navigation_active(now)
-        self.ready = (self.initial_sent is not None and self.confident and self.position is not None
-                      and sensors and not self.blocked and nav_active)
+        localized = self.initial_sent is not None and self.position is not None and self.confident is not None and sensors
+        nav_active = self.start_navigation_when_localized(now, localized)
+        self.ready = localized and self.confident and not self.blocked and nav_active
         if self.pending:
             request, self.pending = self.pending, None
             action, name, pose = request
@@ -357,10 +381,19 @@ class LiveNavigation:
             else:
                 self.finish("停止", "発進前に自己位置またはLiDARが無効になりました")
         if not self.goal:
-            if self.ready and self.state in ("起動中", "位置確認中"):
-                self.state, self.detail = "待機中", ""
-            elif not nav_active and self.state in ("起動中", "位置確認中", "待機中"):
-                self.state, self.detail = "起動中", "Nav2の起動完了を待っています。続く場合は navigation.log を確認してください"
+            if self.state in ("起動中", "初期位置待ち", "位置確認中", "待機中"):
+                if self.ready:
+                    self.state, self.detail = "待機中", ""
+                elif not sensors:
+                    self.state, self.detail = "起動中", "LiDARとオドメトリのデータを待っています"
+                elif self.initial_sent is None:
+                    self.state, self.detail = "初期位置待ち", "機体をステーションに置き、初期位置を設定してください"
+                elif not localized or not self.confident:
+                    self.state, self.detail = "位置確認中", "地図とLiDARで機体の位置を確認しています"
+                elif not nav_active:
+                    self.state, self.detail = "起動中", "Nav2の経路計画の起動完了を待っています"
+                elif self.blocked:
+                    self.state, self.detail = "起動中", "停止領域から障害物が出るのを待っています"
             return
         if now - self.browser_time > 2.0:
             self.finish("停止", "ブラウザとの通信が途切れました")

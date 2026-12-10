@@ -16,7 +16,7 @@ function refresh() {
     const p = map.goals[name];
     return p && grid[p.row * map.width + p.column] === 0;
   };
-  $("initial").disabled = busy || !available("station");
+  $("initial").disabled = busy || !status?.initial_available || !available("station");
   for (const button of destinationButtons) {
     const name = button.dataset.go;
     button.disabled = busy || !allowed || !available(name);

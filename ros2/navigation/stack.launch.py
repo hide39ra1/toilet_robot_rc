@@ -12,9 +12,11 @@ def generate_launch_description():
     params = LaunchConfiguration("params")
     lidar = LaunchConfiguration("lidar")
     odometry_only = LaunchConfiguration("odometry_only")
-    managed = [
+    localization = [
         ("nav2_map_server", "map_server", "map_server"),
         ("nav2_amcl", "amcl", "amcl"),
+    ]
+    navigation = [
         ("nav2_planner", "planner_server", "planner_server"),
         ("nav2_controller", "controller_server", "controller_server"),
         ("nav2_bt_navigator", "bt_navigator", "bt_navigator"),
@@ -41,8 +43,11 @@ def generate_launch_description():
         *(Node(package=package, executable=executable, name=name, parameters=[params], output="screen",
                condition=UnlessCondition(odometry_only),
                remappings=[("cmd_vel", "/cmd_vel_nav")] if name == "controller_server" else [])
-          for package, executable, name in managed),
+          for package, executable, name in localization + navigation),
+        Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="localization_manager",
+             condition=UnlessCondition(odometry_only),
+             parameters=[{"autostart": True, "node_names": [name for _, _, name in localization]}]),
         Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="lifecycle_manager",
              condition=UnlessCondition(odometry_only),
-             parameters=[{"autostart": True, "node_names": [name for _, _, name in managed]}]),
+             parameters=[{"autostart": False, "node_names": [name for _, _, name in navigation]}]),
     ])
