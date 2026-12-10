@@ -32,6 +32,11 @@ int main()
   for (const auto target : lowTargets) assert(std::abs(target) == .5f);
   const auto stoppedTargets = navigationWheelTargets(mix, {});
   for (const auto target : stoppedTargets) assert(target == 0.0f);
+  const auto forwardAndTurn = navigationWheelTargets(mix, {.6f, 0, .4f});
+  assert(std::abs(forwardAndTurn[0] - 1.0f) < .00001f);
+  assert(std::abs(forwardAndTurn[1] - .2f) < .00001f);
+  assert(std::abs(forwardAndTurn[2] - 1.0f) < .00001f);
+  assert(std::abs(forwardAndTurn[3] - .2f) < .00001f);
 
   RcInput rc{};
   rc.freshForArm = true;

@@ -1,4 +1,5 @@
 import importlib.util
+import math
 from pathlib import Path
 from struct import pack, unpack
 import sys
@@ -72,6 +73,41 @@ class LiveTest(unittest.TestCase):
     def refresh_sensors(self, now):
         self.nav.scan_deadline = now + .45
         self.nav.odom_time = now
+
+    def test_motor_pwm_is_observed_while_idle_and_reported_with_sent_axes(self):
+        port = Mock()
+        port.read.side_effect = [
+            b"RC: 1500 1995 1996 996 1000 1000 | vx=+1.00 vy=+0.00 wz=+0.00 | SPEED=HIGH "
+            b"| STATE=ARMED GATE=READY MOTOR_PWM=ON (1024/1024/1024/1024)\r\n",
+            b"RC: 1500 1500 996 996 1000 1000 | vx=+0.00 vy=+0.00 wz=+0.00 | SPEED=LOW "
+            b"| STATE=ARMED GATE=READY MOTOR_PWM=ON (1024/205/1024/205)\r\n",
+        ]
+        port.write.side_effect = len
+        with patch.object(live.serial, "Serial", return_value=port):
+            board = live.Board("fake")
+        board.poll(10)
+        self.assertEqual(board.output_snapshot(10), {"axes": None, "pwm": [100] * 4})
+        board.stage = "ready"
+        board.send(b"NAV DRIVE 600 0 400\n", 10.1)
+        board.poll(10.2)
+        self.assertEqual(board.output_snapshot(10.2), {"axes": [60.0, 0.0, 40.0], "pwm": [100, 20, 100, 20]})
+        self.assertIsNone(board.output_snapshot(11)["pwm"])
+        board.stop()
+        self.assertIsNone(board.output_snapshot(11)["axes"])
+
+    def test_forward_speed_uses_lidar_odometry_time_and_heading(self):
+        def message(stamp, x, y):
+            position = SimpleNamespace(x=x, y=y)
+            orientation = SimpleNamespace(x=0, y=0, z=math.sqrt(.5), w=math.sqrt(.5))
+            return SimpleNamespace(header=SimpleNamespace(stamp=SimpleNamespace(nanoseconds=stamp)),
+                                   pose=SimpleNamespace(pose=SimpleNamespace(position=position, orientation=orientation)))
+
+        with patch.object(live.Time, "from_msg", side_effect=lambda stamp: stamp):
+            self.nav.odom(message(1_000_000_000, 0, 0))
+            self.nav.odom(message(1_400_000_000, .24, .20))
+            self.assertAlmostEqual(self.nav.forward_speed, .5)
+            self.nav.odom(message(2_400_000_000, .24, .25))
+            self.assertIsNone(self.nav.forward_speed)
 
     def test_obstacle_stops_motion_and_clearing_it_requires_a_new_goal(self):
         self.nav.step(10)

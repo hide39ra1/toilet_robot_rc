@@ -133,8 +133,22 @@ async function poll() {
   status = await api("/api/status", undefined, AbortSignal.timeout(900));
   $("status").textContent = status.state;
   $("detail").textContent = status.detail;
+  renderDriveOutput(status.output);
   refresh();
   if (JSON.stringify(previousStatus) !== JSON.stringify(status)) redraw();
+}
+
+function renderDriveOutput(output) {
+  const show = (id, value) => {
+    const field = $(id);
+    field.textContent = value ?? "";
+    field.hidden = value == null;
+  };
+  const axes = output?.axes;
+  show("drive-command", axes && "自動指令　前進 " + axes[0] + "% · 横 " + axes[1] + "% · 旋回 " + axes[2] + "%");
+  show("motor-pwm", output?.pwm && "車輪PWM　" + output.pwm.join("% / ") + "%");
+  const speed = output?.forward_speed;
+  show("forward-speed", speed == null ? null : "推定前進速度　" + speed.toFixed(2) + " m/s");
 }
 
 async function startup() {
@@ -154,6 +168,7 @@ async function updateStatus() {
     status = null;
     $("status").textContent = "接続が切れました";
     $("detail").textContent = "再接続を待っています";
+    renderDriveOutput(null);
     refresh();
     redraw();
   } finally {

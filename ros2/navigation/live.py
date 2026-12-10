@@ -43,6 +43,8 @@ COLLISION_CLEAR_SECONDS = 1.0
 SCAN_RECEIVE_TIMEOUT = 0.45
 RECOVERY_ATTEMPTS = 3
 RC_MOTION = re.compile(rb"^RC: .*? \| vx=([+-]\d+\.\d+) vy=([+-]\d+\.\d+) wz=([+-]\d+\.\d+) \|")
+RC_MOTOR_PWM = re.compile(rb"\bMOTOR_PWM=(?:ON|ZERO) \((\d+)/(\d+)/(\d+)/(\d+)\)")
+ESP32_PWM_FULL = 1024
 
 
 def planar_pose(position, rotation):
@@ -73,8 +75,11 @@ class Board:
         self.buffer = b""
         self.stage = "idle"
         self.arm_time = 0.0
+        self.drive_axes = self.motor_pwm = None
+        self.motor_pwm_time = float("-inf")
 
     def stop(self):
+        self.drive_axes = None
         if self.stage != "idle":
             self.stage = "idle"
             self.write(b"!\nAUTO STOP\n")
@@ -90,17 +95,21 @@ class Board:
             self.serial.close()
 
     def poll(self, now, watch_manual=False):
-        if self.stage == "idle" and not watch_manual:
-            return
         *lines, self.buffer = (self.buffer + self.serial.read(4096)).split(b"\n")
         self.buffer = self.buffer[-384:]
-        if watch_manual:
-            for line in reversed(lines):
-                match = RC_MOTION.match(line)
-                if match:
-                    if b"INPUT=NONE " in line and any(map(float, match.groups())):
-                        return "ラジコン操作で自動走行を停止しました"
-                    break
+        for line in reversed(lines):
+            match = RC_MOTION.match(line)
+            if not match:
+                continue
+            pwm = RC_MOTOR_PWM.search(line)
+            if pwm is not None:
+                duties = tuple(map(int, pwm.groups()))
+                if all(duty <= ESP32_PWM_FULL for duty in duties):
+                    self.motor_pwm = [round(duty * 100 / ESP32_PWM_FULL) for duty in duties]
+                    self.motor_pwm_time = now
+            if watch_manual and b"INPUT=NONE " in line and any(map(float, match.groups())):
+                return "ラジコン操作で自動走行を停止しました"
+            break
         if self.stage == "idle":
             return
         replies = {line.rstrip(b"\r") for line in lines}
@@ -124,6 +133,10 @@ class Board:
             self.write(b"\nNAV ARM\n")
         elif self.stage == "ready":
             self.write(command)
+            self.drive_axes = [int(value) / 10 for value in command.split()[2:]]
+
+    def output_snapshot(self, now):
+        return {"axes": self.drive_axes, "pwm": self.motor_pwm if now - self.motor_pwm_time < 0.65 else None}
 
 
 @dataclass(eq=False)
@@ -161,6 +174,7 @@ class LiveNavigation:
         self.collision_scans = deque(maxlen=8)
         self.published_collision_frame = None
         self.latest_collision_cloud = self.odom_pose = None
+        self.speed_anchor = self.forward_speed = None
         self.scan_deadline = self.odom_time = self.command_time = self.browser_time = 0.0
         self.nav_checked = self.nav_requested = float("-inf")
         self.nav_state_request = None
@@ -328,6 +342,20 @@ class LiveNavigation:
         if pose is not None:
             self.odom_time = time.monotonic()
             self.odom_pose = pose
+            stamp = Time.from_msg(message.header.stamp).nanoseconds
+            if stamp <= 0:
+                self.speed_anchor = self.forward_speed = None
+                return
+            if self.speed_anchor is None:
+                self.speed_anchor = (stamp, pose)
+                return
+            before, (x, y, yaw) = self.speed_anchor
+            elapsed = (stamp - before) / 1e9
+            if elapsed < 0 or elapsed > 0.8:
+                self.speed_anchor, self.forward_speed = (stamp, pose), None
+            elif elapsed >= 0.3:
+                self.forward_speed = ((pose[0] - x) * math.cos(yaw) + (pose[1] - y) * math.sin(yaw)) / elapsed
+                self.speed_anchor = (stamp, pose)
 
     def localize(self, message):
         cov = message.pose.covariance
@@ -370,11 +398,15 @@ class LiveNavigation:
     def snapshot(self):
         with self.lock:
             destination = self.goal or self.recovery_goal
+            now = time.monotonic()
+            output = self.board.output_snapshot(now)
+            output["forward_speed"] = self.forward_speed if now - self.odom_time < 0.65 else None
             return {"state": self.state, "detail": self.detail, "ready": self.ready and not self.faulted,
                     "initial_available": not self.faulted and self.initial_pose_pub.get_subscription_count() > 0,
                     "retry_available": self.retry_available(),
                     "busy": destination is not None or self.pending is not None or bool(self.retiring),
-                    "goal": destination.name if destination else None, "robot": self.position, "path": list(self.path)}
+                    "goal": destination.name if destination else None, "robot": self.position,
+                    "path": list(self.path), "output": output}
 
     def retry_available(self):
         return (self.recovery_goal is not None and self.escape is None and self.pending is None
