@@ -217,6 +217,17 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(self.nav.state, "停止")
         port.write.assert_not_called()
 
+    def test_ch5_on_with_centered_sticks_does_not_cancel_a_destination(self):
+        port = Mock()
+        port.read.return_value = (
+            b"RC: 1500 1500 996 996 2000 1000 | vx=+0.00 vy=+0.00 wz=-0.00 | SPEED=LOW "
+            b"| CH4=IGNORED CH5=ON HORIZONTAL=ROTATION | INPUT=NONE CH=0\n")
+        with patch.object(live.serial, "Serial", return_value=port):
+            board = live.Board("test")
+        self.assertIsNone(board.poll(10, watch_manual=True))
+        port.read.return_value = port.read.return_value.replace(b"wz=-0.00", b"wz=+0.20")
+        self.assertIn("ラジコン操作", board.poll(10.1, watch_manual=True))
+
     def test_operator_disconnect_stops_and_cancels_even_with_fresh_command(self):
         self.nav.browser_time = 7
         goal = self.nav.goal

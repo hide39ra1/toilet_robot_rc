@@ -98,16 +98,16 @@ class Board:
             for line in reversed(lines):
                 match = RC_MOTION.match(line)
                 if match:
-                    if b"INPUT=NONE " in line and (b"CH5=ON " in line or any(map(float, match.groups()))):
+                    if b"INPUT=NONE " in line and any(map(float, match.groups())):
                         return "ラジコン操作で自動走行を停止しました"
                     break
         if self.stage == "idle":
             return
         replies = {line.rstrip(b"\r") for line in lines}
         if b"AUTO STOPPED" in replies:
-            return "ESP32で自動走行が解除されました。ラジコンを中立、CH5をOFFにして行き先を選び直してください"
+            return "ESP32で自動走行が解除されました。スティックを中立に戻して行き先を選び直してください"
         if b"AUTO DENIED" in replies:
-            return "ESP32が発進を許可しませんでした。ラジコンを中立、CH5をOFFにして行き先を選び直してください"
+            return "ESP32が発進を許可しませんでした。スティックを中立に戻して行き先を選び直してください"
         if b"AUTO ARMED" in replies:
             self.stage = "ready"
         if self.stage == "arming" and now - self.arm_time >= 0.22:

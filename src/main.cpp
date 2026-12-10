@@ -406,8 +406,7 @@ void loop()
     wheelTest(motionAllowed, sample.nowUs);
   } else {
     static JetsonDrive drive;
-    const bool autonomousAllowed = state == RcState::Armed && gate == OutputGate::Ready &&
-                                   input.fault == InputFault::None && input.freshForArm && input.neutral();
+    const bool autonomousAllowed = autonomousDriveAllowed(input, state, gate == OutputGate::Ready);
     replyInProgress = serviceJetson(drive, autonomousAllowed, sample.nowUs);
     if constexpr (!monitorMode) {
       const float dt = std::min(static_cast<float>(intervalUs) * 1e-6f, 0.05f);

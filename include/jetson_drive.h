@@ -13,6 +13,12 @@ constexpr float NAV_PWM = 1.00f;
 constexpr float NAV_RAMP_PER_SEC = NAV_PWM / 0.10f;
 constexpr std::uint64_t AUTO_TIMEOUT_US = 300000;
 
+inline bool autonomousDriveAllowed(const RcInput &input, RcState state, bool gateReady)
+{
+  return state == RcState::Armed && gateReady && input.fault == InputFault::None &&
+         input.freshForArm && input.sticksCentered();
+}
+
 inline void setPeakWheelOutput(WheelValues &targets, float limit)
 {
   float peak = 0.0f;

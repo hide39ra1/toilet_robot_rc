@@ -33,6 +33,36 @@ int main()
   const auto stoppedTargets = navigationWheelTargets(mix, {});
   for (const auto target : stoppedTargets) assert(target == 0.0f);
 
+  RcInput rc{};
+  rc.freshForArm = true;
+  const auto allowed = [&] { return autonomousDriveAllowed(rc, RcState::Armed, true); };
+  JetsonDrive ch5Test;
+  std::uint64_t now = 1000;
+  for (const bool selected : {false, true}) {
+    rc.rotationHeld = selected;
+    assert(allowed());
+    assert(send(ch5Test, "NAV ARM\n", now, allowed()) == "\nAUTO ARMED\n");
+    send(ch5Test, "NAV DRIVE 500 0 0\n", now + 500, allowed());
+    rc.rotationHeld = !selected;
+    ch5Test.beginLoop(allowed(), now + 1000);
+    assert(ch5Test.armed() && ch5Test.driving() && !ch5Test.stopped());
+    rc.horizontal = .2f;
+    ch5Test.beginLoop(allowed(), now + 1500);
+    assert(!ch5Test.armed() && ch5Test.stopped());
+    rc.horizontal = 0.0f;
+    now += 2000;
+  }
+  rc.forward = .2f;
+  assert(!allowed());
+  rc.forward = 0.0f;
+  assert(!autonomousDriveAllowed(rc, RcState::Armed, false));
+  assert(!autonomousDriveAllowed(rc, RcState::WaitArm, true));
+  rc.freshForArm = false;
+  assert(!allowed());
+  rc.freshForArm = true;
+  rc.fault = InputFault::Stale;
+  assert(!allowed());
+
   JetsonDrive drive;
   assert(send(drive, "NAV ARM\n", 1000, false) == "\nAUTO DENIED\n");
   assert(send(drive, "NAV ARM\n", 2000) == "\nAUTO ARMED\n");
