@@ -42,9 +42,9 @@ def desktop_entry(mode, arguments):
 
 
 def install(args):
-    numeric = (args.length, args.width, args.stop_margin)
+    numeric = (args.length, args.width)
     if any(not math.isfinite(value) or value <= 0 for value in numeric):
-        raise ValueError("車体寸法と停止余裕には正の値を指定してください")
+        raise ValueError("車体寸法には正の値を指定してください")
     data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
     applications = data / "applications"
     applications.mkdir(parents=True, exist_ok=True)
@@ -60,7 +60,7 @@ def install(args):
         arguments = ["--map", args.map.resolve()] if args.map else []
         if mode == "drive":
             arguments.extend(["--length", args.length, "--width", args.width,
-                              "--stop-margin", args.stop_margin, "--ros-workspace", args.ros_workspace.resolve()])
+                              "--ros-workspace", args.ros_workspace.resolve()])
         payload = desktop_entry(mode, arguments).encode("utf-8")
         atomic_write(applications / filename, payload)
         if desktop:
@@ -129,7 +129,7 @@ def launch(args, selection):
             if result:
                 return result
         command = [*ros, sys.executable, str(HERE / "drive.py"), map_option, str(map_path),
-                   "--length", str(args.length), "--width", str(args.width), "--stop-margin", str(args.stop_margin)]
+                   "--length", str(args.length), "--width", str(args.width)]
 
     print("終了するときは、この端末で Ctrl+C を押してください。", flush=True)
     heading = APPS[args.mode][0] + " " + url
@@ -161,7 +161,8 @@ def main():
         if mode != "edit":
             options.add_argument("--length", required=True, type=float)
             options.add_argument("--width", required=True, type=float)
-            options.add_argument("--stop-margin", required=True, type=float)
+            # Existing desktop entries can still pass this argument.
+            options.add_argument("--stop-margin", type=float, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
             options.add_argument("--ros-workspace", type=Path, default=Path.home() / "toilet_robot_ros2")
     args = parser.parse_args()
     try:

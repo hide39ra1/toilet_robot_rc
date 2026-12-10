@@ -64,17 +64,17 @@ def main():
     parser.add_argument("--max-forward", type=float, help="override measured speeds together (m/s)")
     parser.add_argument("--max-sideways", type=float, help="override measured speeds together (m/s)")
     parser.add_argument("--max-turn", type=float, help="override measured speeds together (rad/s)")
-    parser.add_argument("--stop-margin", type=float, required=True,
-                        help="clearance beyond the footprint, including stopping distance (m)")
+    # Accept commands saved before the stop zone used fixed LiDAR coordinates.
+    parser.add_argument("--stop-margin", type=float, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     parser.add_argument("--min-pwm", type=float, default=0.0, help="optional measured minimum drive PWM, 0 to 0.8")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port は1〜65535を指定してください")
     if not 0 <= args.min_pwm <= 0.80:
         parser.error("--min-pwm は0〜0.8を指定してください")
-    physical = (args.length, args.width, args.stop_margin)
+    physical = (args.length, args.width)
     if any(not math.isfinite(v) or v <= 0 for v in physical):
-        parser.error("車体寸法と停止余裕には正の値を指定してください")
+        parser.error("車体寸法には正の値を指定してください")
     if Path(args.lidar).resolve() == Path(args.serial).resolve():
         parser.error("LiDARとESP32には別のUSBポートを指定してください")
     try:

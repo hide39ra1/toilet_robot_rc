@@ -17,7 +17,7 @@ import yaml
 from calibrate import measured_speed, read_speeds
 from drive import DriveControls, main as drive_main
 from edit_map import MapEditor, main as editor_main
-from launchers import ROS_SHELL, desktop_argument, install, launch, pick_map
+from launchers import ROS_SHELL, desktop_argument, install, launch, main as launcher_main, pick_map
 from map_store import FREE, WALL, UNKNOWN, MapStore, lock_map, read_pgm
 from nav_config import parameters
 from protocol import drive_command
@@ -85,8 +85,7 @@ class PrototypeTest(unittest.TestCase):
         data = self.root / "desktop-data"
         desktop = self.root / "Desktop"
         desktop.mkdir()
-        args = SimpleNamespace(map=None, length=.60, width=.60,
-                               stop_margin=.20, ros_workspace=self.root / "ros workspace")
+        args = SimpleNamespace(map=None, length=.60, width=.60, ros_workspace=self.root / "ros workspace")
         with patch("launchers.shutil.which", return_value="/usr/bin/command"), \
                 patch("launchers.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=str(desktop))), \
                 patch.dict("launchers.os.environ", {"XDG_DATA_HOME": str(data)}), patch("builtins.print"):
@@ -96,7 +95,7 @@ class PrototypeTest(unittest.TestCase):
         self.assertIn(' "edit"\n', edit)
         self.assertIn(' "drive" "--length" ', drive)
         self.assertNotIn('"--map"', edit + drive)
-        self.assertIn('"--stop-margin" "0.2"', drive)
+        self.assertNotIn('"--stop-margin"', drive)
         self.assertEqual((desktop / "toilet-robot-drive.desktop").read_text(encoding="utf-8"), drive)
         self.assertEqual(desktop_argument("/a b/50%$"), r'"/a b/50%%\\$"')
 
@@ -135,16 +134,17 @@ class PrototypeTest(unittest.TestCase):
         process.__enter__.return_value = process
         process.stdout = ["地点指定走行 http://127.0.0.1:8788  読み込んだ地図: saved\n"]
         process.wait.return_value = 0
-        args = SimpleNamespace(mode="drive", map=self.store.map_path, length=.60, width=.60,
-                               stop_margin=.20, ros_workspace=self.root)
+        arguments = ["launchers.py", "drive", "--map", str(self.store.map_path), "--length", "0.6",
+                     "--width", "0.6", "--stop-margin", "0.2", "--ros-workspace", str(self.root)]
         calibration = self.root / "speeds.json"
         calibration.touch()
-        with patch("launchers.CALIBRATION_PATH", calibration), \
+        with patch.object(sys, "argv", arguments), patch("launchers.CALIBRATION_PATH", calibration), \
+                patch("launchers.pick_map", return_value=(self.store.map_path, "--map")), \
                 patch("launchers.subprocess.Popen", side_effect=[process, browser]) as popen, patch("builtins.print"):
-            self.assertEqual(launch(args, (self.store.map_path, "--map")), 0)
+            self.assertEqual(launcher_main(), 0)
         command = popen.call_args_list[0].args[0]
         self.assertEqual(command[:3], ["bash", "-c", ROS_SHELL])
-        self.assertEqual(command[-2:], ["--stop-margin", "0.2"])
+        self.assertEqual(command[-4:], ["--length", "0.6", "--width", "0.6"])
         self.assertEqual(popen.call_args_list[1].args[0], ["xdg-open", "http://127.0.0.1:8788"])
 
     def test_launcher_forwards_shutdown_to_the_started_program(self):
@@ -287,13 +287,16 @@ class PrototypeTest(unittest.TestCase):
                     thread.join()
 
     def test_navigation_parameters_use_the_edited_map_and_stop_zone(self):
-        args = SimpleNamespace(length=.60, width=.55, max_forward=.4, max_sideways=.3,
-                               max_turn=.5, stop_margin=.65)
+        args = SimpleNamespace(length=.60, width=.60, max_forward=.4, max_sideways=.3, max_turn=.5)
         config = parameters(args, self.store.map_path)
         self.assertEqual(config["map_server"]["ros__parameters"]["yaml_filename"], str(self.store.map_path))
         self.assertEqual(config["controller_server"]["ros__parameters"]["FollowPath"]["min_vel_x"], 0.0)
         self.assertFalse(config["planner_server"]["ros__parameters"]["GridBased"]["allow_unknown"])
         self.assertEqual(config["collision_monitor"]["ros__parameters"]["scan"]["topic"], "/scan")
+        region = config["collision_monitor"]["ros__parameters"]["stop_zone"]["points"]
+        self.assertEqual(yaml.safe_load(region), [[.10, .10], [.10, -.40], [-.40, -.40], [-.40, .10]])
+        footprint = config["local_costmap"]["local_costmap"]["ros__parameters"]["footprint"]
+        self.assertEqual(yaml.safe_load(footprint), [[.30, .30], [.30, -.30], [-.30, -.30], [-.30, .30]])
         tree = Path(config["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"])
         self.assertEqual(tree, Path(__file__).resolve().parents[1] / "navigate.xml")
         self.assertTrue(tree.is_file())

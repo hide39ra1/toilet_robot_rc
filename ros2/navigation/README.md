@@ -5,7 +5,7 @@
 リポジトリのルートで実行します。ファイル選択には Ubuntu の Zenity を使います。`zenity` が未インストールの場合は `sudo apt install zenity` で入れます。
 
     python3 ros2/navigation/launchers.py install \
-      --length 0.60 --width 0.60 --stop-margin 0.20
+      --length 0.60 --width 0.60
 
 Ubuntuのアプリ一覧に「地図編集」と「地点指定走行」が追加されます。デスクトップフォルダが有効なら、同じランチャーがデスクトップにも置かれます。デスクトップのアイコンが起動を求める場合は右クリックで「起動を許可」を選びます。
 
@@ -52,11 +52,11 @@ ROS 2 Jazzyの環境と、ビルド済みの `toilet_robot_mapping`、`sllidar_r
 
 計測プログラムはLiDARのオドメトリを読み取ります。各案内で Enter を押し、手動で前進・横移動・旋回を順に行います。結果は `~/.toilet-robot-navigation/speeds.json` に保存されます。以降は保存された速度が自動で読み込まれます。走行条件が変わったときは計測をやり直してください。
 
-編集用が保存した `map.yaml` を指定します。次のコマンドは車体0.60 m四方、停止余裕0.20 mの設定です。停止余裕には検出・通信・制動の間に進む距離を含めます。
+編集用が保存した `map.yaml` を指定します。次のコマンドは経路計算に車体0.60 m四方を使います。障害物を検出して停止指令を出す範囲は、LiDARから前10 cm、後ろ40 cm、左10 cm、右40 cmです。変更する場合は `nav_config.py` の `STOP_ZONE_POINTS` を編集し、走行用を起動し直します。
 
     read -r -p '保存済み地図のパス: ' saved_map
     python3 ros2/navigation/drive.py --map "$saved_map" \
-      --length 0.60 --width 0.60 --stop-margin 0.20
+      --length 0.60 --width 0.60
 
 初回は車輪を浮かせて停止指令を確認します。床上では機体をステーションの位置・向きに合わせ、「ステーションに置いた機体の位置を設定」を押します。走行前は手動コントローラーを中立、CH5をOFFにします。待機中になったら行き先を選びます。USBポート名が変わった場合は `--lidar` と `--serial` で指定できます。マッピングで確認した180°の向き補正を使います。
 

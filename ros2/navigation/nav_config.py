@@ -4,6 +4,15 @@ import math
 from pathlib import Path
 
 
+# The LiDAR and base_link share an origin. +X is forward and +Y is left.
+STOP_ZONE_POINTS = [
+    [0.10, 0.10],
+    [0.10, -0.40],
+    [-0.40, -0.40],
+    [-0.40, 0.10],
+]
+
+
 def parameters(args, map_path):
     vx, vy, wz = args.max_forward, args.max_sideways, args.max_turn
     half_x, half_y = args.length / 2, args.width / 2
@@ -28,7 +37,7 @@ def parameters(args, map_path):
                                 "inflation_radius": max(half_x, half_y) + 0.20, "cost_scaling_factor": 3.0},
         }
         if rolling:
-            edge = max(4, math.ceil(2 * (max(half_x, half_y) + args.stop_margin + 1)))
+            edge = max(4, math.ceil(2 * (max(half_x, half_y) + 1)))
             values.update(width=edge, height=edge, resolution=0.05)
         return {"ros__parameters": values}
 
@@ -84,7 +93,7 @@ def parameters(args, map_path):
             "transform_tolerance": 0.30, "source_timeout": 0.45, "stop_pub_timeout": 1.0,
             "polygons": ["stop_zone"],
             "stop_zone": {"type": "polygon", "action_type": "stop", "min_points": 1,
-                          "points": rectangle(half_x + args.stop_margin, half_y + args.stop_margin)},
+                          "points": str(STOP_ZONE_POINTS)},
             "observation_sources": ["scan"],
             "scan": {"type": "scan", "topic": "/scan", "source_timeout": 0.45},
         }},
