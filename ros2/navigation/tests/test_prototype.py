@@ -328,7 +328,9 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(config["controller_server"]["ros__parameters"]["FollowPath"]["min_vel_x"], 0.0)
         self.assertFalse(config["planner_server"]["ros__parameters"]["GridBased"]["allow_unknown"])
         collision = config["collision_monitor"]["ros__parameters"]
-        self.assertEqual(collision["scan"]["topic"], "/scan")
+        self.assertEqual(collision["scan"]["topic"], "/collision_scan")
+        self.assertEqual(collision["scan"]["type"], "pointcloud")
+        self.assertFalse(collision["base_shift_correction"])
         self.assertEqual(collision["source_timeout"], .70)
         self.assertNotIn("source_timeout", collision["scan"])
         region = collision["stop_zone"]["points"]

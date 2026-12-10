@@ -1,10 +1,12 @@
 """Run the navigation stack and bridge its admitted velocity commands to the ESP32."""
 
+from array import array
 from collections import deque
 from contextlib import ExitStack
 from dataclasses import dataclass
 import math
 from pathlib import Path
+from struct import pack
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import RLock, Thread
@@ -24,14 +26,14 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import LaserScan, PointCloud2, PointField
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from nav_config import COLLISION_SCAN_MAX_AGE, parameters
+from nav_config import COLLISION_SCAN_MAX_AGE, COLLISION_SCAN_TOPIC, parameters
 from protocol import drive_command
 from runtime import stop_ros_group
-from scan_view import scan_points
+from scan_view import projected_beams, scan_points
 
 
 HERE = Path(__file__).resolve().parent
@@ -44,6 +46,21 @@ def planar_pose(position, rotation):
                      1 - 2 * (rotation.y ** 2 + rotation.z ** 2))
     result = (position.x, position.y, yaw)
     return result if all(map(math.isfinite, result)) else None
+
+
+def collision_cloud(scan, pose):
+    data = b"".join(pack("<fff", x, y, 0.0) for x, y, _ in projected_beams(scan, pose))
+    if not data:
+        return None
+    cloud = PointCloud2()
+    cloud.header.frame_id, cloud.header.stamp = "base_link", scan.header.stamp
+    cloud.fields = [PointField(name=axis, offset=offset, datatype=PointField.FLOAT32, count=1)
+                    for axis, offset in zip("xyz", (0, 4, 8))]
+    cloud.height, cloud.width = 1, len(data) // 12
+    cloud.point_step, cloud.row_step = 12, len(data)
+    cloud.is_bigendian, cloud.is_dense = False, True
+    cloud.data = array("B", data)
+    return cloud
 
 
 class Board:
@@ -113,6 +130,8 @@ class LiveNavigation:
         self.command = self.position = self.confident = None
         self.path = []
         self.raw_scans = deque(maxlen=8)
+        self.collision_scans = deque(maxlen=8)
+        self.published_collision_frame = None
         self.scan_deadline = self.odom_time = self.command_time = self.browser_time = 0.0
         self.nav_checked = self.nav_requested = float("-inf")
         self.nav_state_request = None
@@ -146,6 +165,7 @@ class LiveNavigation:
             self.nav_start = self.node.create_client(ManageLifecycleNodes, "/lifecycle_manager/manage_nodes")
             self.initial_pose_pub = self.node.create_publisher(PoseWithCovarianceStamped, "/initialpose", 10)
             self.collision_check_pub = self.node.create_publisher(Twist, "/cmd_vel_nav", 1)
+            self.collision_scan_pub = self.node.create_publisher(PointCloud2, COLLISION_SCAN_TOPIC, 1)
             self.tf = Buffer()
             self.tf_listener = TransformListener(self.tf, self.node)
             self.node.create_subscription(LaserScan, "/scan", self.scan, qos_profile_sensor_data)
@@ -195,14 +215,45 @@ class LiveNavigation:
 
     def scan(self, message):
         received = time.monotonic()
-        stamp = Time.from_msg(message.header.stamp).nanoseconds
-        age = (self.node.get_clock().now().nanoseconds - stamp) / 1e9
-        if stamp <= 0 or not 0 <= age < COLLISION_SCAN_MAX_AGE:
+        stamp = Time.from_msg(message.header.stamp)
+        age = (self.node.get_clock().now().nanoseconds - stamp.nanoseconds) / 1e9
+        if stamp.nanoseconds <= 0 or not 0 <= age < COLLISION_SCAN_MAX_AGE:
             return
-        if any(math.isfinite(value) and 0 < value and message.range_min <= value <= message.range_max
-               for value in message.ranges):
-            # Respect both the arrival timeout and the measurement's remaining lifespan.
-            self.scan_deadline = received + min(SCAN_RECEIVE_TIMEOUT, COLLISION_SCAN_MAX_AGE - age)
+        deadline = received + min(SCAN_RECEIVE_TIMEOUT, COLLISION_SCAN_MAX_AGE - age)
+        self.collision_scans.append((deadline, stamp, message))
+
+    def publish_collision_scan(self, now):
+        if not self.collision_scans:
+            return
+        try:
+            latest = self.tf.lookup_transform("odom", "base_link", Time())
+        except TransformException:
+            return
+        target_stamp = Time.from_msg(latest.header.stamp)
+        ros_now = self.node.get_clock().now().nanoseconds
+        age = (ros_now - target_stamp.nanoseconds) / 1e9
+        if target_stamp.nanoseconds <= 0 or not 0 <= age < COLLISION_SCAN_MAX_AGE:
+            return
+        for deadline, stamp, scan in reversed(self.collision_scans):
+            if now >= deadline or stamp.nanoseconds > target_stamp.nanoseconds:
+                continue
+            frame = (stamp.nanoseconds, target_stamp.nanoseconds)
+            if frame == self.published_collision_frame:
+                return
+            # Use only measured transforms at both ends and let tf2 interpolate without waiting.
+            try:
+                transform = self.tf.lookup_transform_full("base_link", target_stamp, scan.header.frame_id,
+                                                          stamp, "odom").transform
+            except TransformException:
+                continue
+            pose = planar_pose(transform.translation, transform.rotation)
+            cloud = collision_cloud(scan, pose) if pose is not None else None
+            if cloud is None:
+                continue
+            self.collision_scan_pub.publish(cloud)
+            self.published_collision_frame = frame
+            self.scan_deadline = deadline
+            return
 
     def raw_scan(self, message):
         with self.lock:
@@ -439,6 +490,7 @@ class LiveNavigation:
             raise OSError("ROS 2の起動が終了しました。navigation.logを確認してください")
         self.board.poll(now)
         self.update_position()
+        self.publish_collision_scan(now)
         sensors = now < self.scan_deadline and now - self.odom_time < 0.65
         localized = self.initial_sent is not None and self.position is not None and self.confident is not None and sensors
         nav_active = self.start_navigation_when_localized(now, localized)

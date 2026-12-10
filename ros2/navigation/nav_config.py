@@ -5,6 +5,7 @@ from pathlib import Path
 
 
 COLLISION_SCAN_MAX_AGE = 0.70
+COLLISION_SCAN_TOPIC = "/collision_scan"
 
 # The LiDAR and base_link share an origin. +X is forward and +Y is left.
 STOP_ZONE_POINTS = [
@@ -92,11 +93,12 @@ def parameters(args, map_path):
             "base_frame_id": "base_link", "odom_frame_id": "odom", "enable_stamped_cmd_vel": False,
             "cmd_vel_in_topic": "/cmd_vel_nav", "cmd_vel_out_topic": "/cmd_vel",
             "state_topic": "/collision_monitor_state",
-            "transform_tolerance": 0.30, "source_timeout": COLLISION_SCAN_MAX_AGE, "stop_pub_timeout": 1.0,
+            # The input points are already corrected using the latest measured base transform.
+            "base_shift_correction": False, "source_timeout": COLLISION_SCAN_MAX_AGE, "stop_pub_timeout": 1.0,
             "polygons": ["stop_zone"],
             "stop_zone": {"type": "polygon", "action_type": "stop", "min_points": 1,
                           "points": str(STOP_ZONE_POINTS)},
             "observation_sources": ["scan"],
-            "scan": {"type": "scan", "topic": "/scan"},
+            "scan": {"type": "pointcloud", "topic": COLLISION_SCAN_TOPIC, "min_height": 0.0, "max_height": 0.01},
         }},
     }

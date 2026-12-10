@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+from struct import unpack
 import sys
 from types import SimpleNamespace
 import unittest
@@ -22,7 +23,7 @@ def load_live():
         "rclpy.qos": "qos_profile_sensor_data",
         "rclpy.signals": "SignalHandlerOptions",
         "rclpy.time": "Time",
-        "sensor_msgs.msg": "LaserScan",
+        "sensor_msgs.msg": "LaserScan PointCloud2 PointField",
         "std_srvs.srv": "Trigger",
         "tf2_ros": "Buffer TransformException TransformListener",
     }
@@ -32,6 +33,8 @@ def load_live():
     modules["geometry_msgs.msg"].Twist = lambda: SimpleNamespace(
         linear=SimpleNamespace(x=0.0, y=0.0), angular=SimpleNamespace(z=0.0))
     modules["tf2_ros"].TransformException = LookupError
+    modules["sensor_msgs.msg"].PointCloud2 = lambda: SimpleNamespace(header=SimpleNamespace())
+    modules["sensor_msgs.msg"].PointField.FLOAT32 = 7
     spec = importlib.util.spec_from_file_location("test_navigation_live_impl",
                                                   Path(__file__).resolve().parents[1] / "live.py")
     live = importlib.util.module_from_spec(spec)
@@ -138,30 +141,89 @@ class LiveTest(unittest.TestCase):
         self.assertIn("LiDAR", self.nav.detail)
 
     def test_scan_uses_the_shorter_of_measurement_and_receive_deadlines(self):
-        reading = SimpleNamespace(header=SimpleNamespace(stamp=object()),
+        reading = SimpleNamespace(header=SimpleNamespace(frame_id="laser"),
+                                  angle_min=0.0, angle_increment=.1,
                                   range_min=.1, range_max=4.0, ranges=[2.0])
         self.nav.node = Mock()
         self.nav.node.get_clock.return_value.now.return_value.nanoseconds = 2_000_000_000
+        self.nav.tf = Mock()
+        target_stamp = SimpleNamespace(nanoseconds=1_950_000_000)
+        self.nav.tf.lookup_transform.return_value.header.stamp = target_stamp
+        self.nav.tf.lookup_transform_full.return_value.transform = SimpleNamespace(
+            translation=SimpleNamespace(x=-.2, y=0.0),
+            rotation=SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0))
+        self.nav.collision_scan_pub = Mock()
         with patch.object(live.time, "monotonic", return_value=10), \
-                patch.object(live.Time, "from_msg") as get_stamp:
-            get_stamp.return_value.nanoseconds = 1_900_000_000
+                patch.object(live.Time, "from_msg", side_effect=lambda stamp: stamp):
+            reading.header.stamp = SimpleNamespace(nanoseconds=1_900_000_000)
             self.nav.scan(reading)
+            self.nav.publish_collision_scan(10)
             self.assertAlmostEqual(self.nav.scan_deadline, 10.45)
+            cloud = self.nav.collision_scan_pub.publish.call_args.args[0]
+            self.assertIs(cloud.header.stamp, reading.header.stamp)
+            self.assertEqual(cloud.header.frame_id, "base_link")
+            self.assertAlmostEqual(unpack("<fff", cloud.data)[0], 1.8)
+            self.nav.tf.lookup_transform_full.assert_called_once_with(
+                "base_link", target_stamp, "laser", reading.header.stamp, "odom")
 
-            get_stamp.return_value.nanoseconds = 1_388_000_000  # 612 ms observed on the Jetson.
-            self.nav.scan(reading)
+            delayed = SimpleNamespace(**vars(reading))
+            delayed.header = SimpleNamespace(frame_id="laser", stamp=SimpleNamespace(nanoseconds=1_388_000_000))
+            self.nav.collision_scans.clear()
+            self.nav.scan(delayed)
+            self.nav.publish_collision_scan(10)
             self.assertAlmostEqual(self.nav.scan_deadline, 10.088)
 
             for rejected_stamp in (1_299_000_000, 2_010_000_000, 0):
-                get_stamp.return_value.nanoseconds = rejected_stamp
-                self.nav.scan(reading)
+                rejected = SimpleNamespace(**vars(reading))
+                rejected.header = SimpleNamespace(frame_id="laser", stamp=SimpleNamespace(nanoseconds=rejected_stamp))
+                self.nav.scan(rejected)
+                self.nav.publish_collision_scan(10)
                 self.assertAlmostEqual(self.nav.scan_deadline, 10.088)
-        self.nav.step(10.05)
-        self.nav.board.send.assert_called_once_with(b"NAV DRIVE 500 0 0\n", 10.05)
-        self.nav.board.send.reset_mock()
-        self.nav.step(10.1)
+            self.nav.step(10.05)
+            self.nav.board.send.assert_called_once_with(b"NAV DRIVE 500 0 0\n", 10.05)
+            self.nav.board.send.reset_mock()
+            self.nav.step(10.1)
         self.nav.board.stop.assert_called_once_with()
         self.nav.board.send.assert_not_called()
+
+    def test_collision_scan_uses_a_previous_sample_until_new_odometry_arrives(self):
+        previous = SimpleNamespace(nanoseconds=1_700_000_000)
+        newest = SimpleNamespace(nanoseconds=1_900_000_000)
+        first = SimpleNamespace(header=SimpleNamespace(frame_id="laser", stamp=previous))
+        second = SimpleNamespace(header=SimpleNamespace(frame_id="laser", stamp=newest))
+        self.nav.collision_scans.extend([(10.1, previous, first), (10.3, newest, second)])
+        self.nav.node = Mock()
+        self.nav.node.get_clock.return_value.now.return_value.nanoseconds = 2_000_000_000
+        self.nav.tf = Mock()
+        self.nav.tf.lookup_transform_full.return_value.transform = SimpleNamespace(
+            translation=SimpleNamespace(x=0.0, y=0.0),
+            rotation=SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0))
+        self.nav.collision_scan_pub = Mock()
+        with patch.object(live.Time, "from_msg", side_effect=lambda stamp: stamp), \
+                patch.object(live, "collision_cloud", side_effect=lambda scan, pose: scan):
+            self.nav.tf.lookup_transform.return_value.header.stamp = previous
+            self.nav.publish_collision_scan(10)
+            self.nav.collision_scan_pub.publish.assert_called_once_with(first)
+            self.assertEqual(self.nav.scan_deadline, 10.1)
+            self.nav.publish_collision_scan(10.05)
+            self.nav.collision_scan_pub.publish.assert_called_once_with(first)
+
+            self.nav.tf.lookup_transform.return_value.header.stamp = newest
+            self.nav.publish_collision_scan(10.2)
+            self.nav.collision_scan_pub.publish.assert_called_with(second)
+            self.assertEqual(self.nav.scan_deadline, 10.3)
+            self.nav.publish_collision_scan(10.31)
+            self.assertEqual(self.nav.collision_scan_pub.publish.call_count, 2)
+            self.assertEqual(self.nav.scan_deadline, 10.3)
+
+    def test_collision_cloud_keeps_all_valid_beams_at_full_precision(self):
+        reading = SimpleNamespace(header=SimpleNamespace(stamp=object()),
+                                  angle_min=0.0, angle_increment=.001, range_min=.1, range_max=4.0,
+                                  ranges=[.1998] * 800 + [float("nan"), float("inf"), 0.0, 5.0])
+        cloud = live.collision_cloud(reading, (-.1, 0.0, 0.0))
+        self.assertEqual(cloud.width, 800)
+        self.assertEqual(cloud.row_step, 12 * 800)
+        self.assertAlmostEqual(unpack("<fff", cloud.data[:12])[0], .0998)
 
     def test_lidar_snapshot_keeps_live_points_when_map_transform_is_unavailable(self):
         stamp = SimpleNamespace(nanoseconds=100)
