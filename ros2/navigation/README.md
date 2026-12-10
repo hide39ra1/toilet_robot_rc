@@ -66,6 +66,14 @@ ROS 2 Jazzyの環境と、ビルド済みの `toilet_robot_mapping`、`sllidar_r
 
 ブラウザはJetson上の `http://127.0.0.1:8788` を開きます。Windowsのブラウザから直接使う場合は、SSHが利用できるJetsonに対し、PuTTYの **Connection → SSH → Tunnels** で Source port を `8788`、Destination を `127.0.0.1:8788` に指定して接続します。その状態で、Windowsのブラウザから同じURLを開きます。
 
+### ESP32の発進許可を確認する
+
+走行用を終了し、手動コントローラーを中立にして次を実行します。USBの `PING` と `NAV ARM` の応答を表示し、最後に発進許可を解除します。
+
+    python3 ros2/navigation/check_esp32.py
+
+`PONG` が返って `NAV ARM` に応答がない場合は、ESP32に書き込んだファームウェアの対応を確認します。`AUTO DENIED` の場合は、同時に表示されるRCログの `STATE` と `GATE` を確認します。
+
 ### 試作の速度と停止
 
 - Nav2の指令に比例して最大80% PWMを出します。低い出力で動かない場合は、実測した最小PWMを `--min-pwm 0.8` のように指定できます。最小PWMが高いほど、到着位置での停止余裕が必要です。

@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, Mock, patch
 import yaml
 
 from calibrate import measured_speed, read_speeds
+from check_esp32 import check_replies
 from drive import DriveControls, main as drive_main
 from edit_map import MapEditor, main as editor_main
 from launchers import ROS_SHELL, desktop_argument, install, launch, main as launcher_main, pick_map
@@ -324,6 +325,23 @@ class PrototypeTest(unittest.TestCase):
             drive_command((-0.1, 0, 0), limits)
         with self.assertRaises(ValueError):
             drive_command((float("nan"), 0, 0), limits)
+
+    def test_esp32_check_handles_split_replies_without_commanding_motion(self):
+        port = Mock(in_waiting=16)
+        port.read.side_effect = [b"RC: 1500 | GATE=READY\r\nP", b"ONG\r\n", b"\nAUTO ARMED\n"]
+        results, receiver = check_replies(port)
+        self.assertEqual(results[b"PING"][0], b"PONG")
+        self.assertEqual(results[b"NAV ARM"][0], b"AUTO ARMED")
+        self.assertIn(b"GATE=READY", receiver)
+        self.assertEqual([call.args[0] for call in port.write.call_args_list],
+                         [b"\nPING\n", b"\nNAV ARM\n", b"\nAUTO STOP\n"])
+
+    def test_esp32_check_releases_authorization_if_reading_fails(self):
+        port = Mock(in_waiting=0)
+        port.read.side_effect = OSError("link lost")
+        with self.assertRaisesRegex(OSError, "link lost"):
+            check_replies(port)
+        self.assertEqual(port.write.call_args.args[0], b"\nAUTO STOP\n")
 
 
 if __name__ == "__main__":

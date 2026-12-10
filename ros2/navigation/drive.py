@@ -11,11 +11,9 @@ import yaml
 
 from calibrate import CALIBRATION_PATH, LIDAR, SPEED_KEYS, parse_speeds, read_speeds
 from map_store import STATIONS, MapStore, lock_map
+from protocol import ESP32
 from runtime import install_shutdown_signals, lock_robot
 from server import make_server
-
-
-ESP32 = "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5CF9123336-if00"
 
 
 class DriveControls:

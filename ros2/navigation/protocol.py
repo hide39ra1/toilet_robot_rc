@@ -3,6 +3,9 @@
 import math
 
 
+ESP32 = "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5CF9123336-if00"
+
+
 def drive_command(velocity, limits, min_pwm=0.0):
     forward, left, ccw = velocity
     if not all(map(math.isfinite, velocity)) or forward < -0.001:

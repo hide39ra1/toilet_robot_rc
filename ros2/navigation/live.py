@@ -75,7 +75,7 @@ class Board:
         if b"AUTO ARMED" in replies:
             self.stage = "ready"
         if self.stage == "arming" and now - self.arm_time >= 0.22:
-            raise OSError("ESP32の発進許可が返りませんでした")
+            raise OSError("ESP32の発進許可が返りませんでした。check_esp32.pyで応答を確認してください")
 
     def send(self, command, now):
         if self.stage == "idle":
