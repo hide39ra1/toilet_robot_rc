@@ -7,16 +7,16 @@ import json
 import math
 import os
 from pathlib import Path
-import signal
 from statistics import median
 import subprocess
 from tempfile import TemporaryFile
 import time
 
 from map_store import atomic_write
+from runtime import DATA_DIRECTORY, install_shutdown_signals, lock_robot, stop_ros_group
 
 
-CALIBRATION_PATH = Path.home() / ".toilet-robot-navigation" / "speeds.json"
+CALIBRATION_PATH = DATA_DIRECTORY / "speeds.json"
 LIDAR = "/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0"
 SPEED_KEYS = ("max_forward", "max_sideways", "max_turn")
 MOVEMENTS = ("前進", "横移動（左右どちらか一方向）", "旋回（左右どちらか一方向）")
@@ -90,15 +90,7 @@ def lidar_odometry(lidar):
             detail = log.read().decode("utf-8", errors="replace").strip()
             raise RuntimeError(f"{error}\n{detail}".rstrip()) from error
         finally:
-            if process.poll() is None:
-                try:
-                    os.killpg(process.pid, signal.SIGINT)
-                    process.wait(timeout=6)
-                except ProcessLookupError:
-                    process.wait()
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
+            stop_ros_group(process)
 
 
 def collect_speeds(args):
@@ -158,9 +150,10 @@ def main():
     parser.add_argument("--output", type=Path, default=CALIBRATION_PATH)
     args = parser.parse_args()
     try:
-        speeds = collect_speeds(args)
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(args.output, (json.dumps({"pwm": 0.8, **speeds}, indent=2) + "\n").encode())
+        with lock_robot():
+            speeds = collect_speeds(args)
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(args.output, (json.dumps({"pwm": 0.8, **speeds}, indent=2) + "\n").encode())
         print(f"速度の計測結果を保存しました。 {args.output}")
         print(f"前進 {speeds['max_forward']:.3f} m/s、横移動 {speeds['max_sideways']:.3f} m/s、"
               f"旋回 {speeds['max_turn']:.3f} rad/s")
@@ -172,4 +165,5 @@ def main():
 
 
 if __name__ == "__main__":
+    install_shutdown_signals()
     raise SystemExit(main())

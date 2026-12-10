@@ -24,9 +24,8 @@ class NotSavedMap(ValueError):
 
 
 @contextmanager
-def lock_map(path):
-    """Keep an edited map stable while Nav2 is using it."""
-    with path.with_name(".map.lock").open("ab") as stream:
+def exclusive_lock(path, busy_message):
+    with path.open("ab") as stream:
         stream.seek(0)
         try:
             if os.name == "nt":
@@ -36,8 +35,14 @@ def lock_map(path):
                 from fcntl import flock, LOCK_EX, LOCK_NB
                 flock(stream.fileno(), LOCK_EX | LOCK_NB)
         except OSError as error:
-            raise ValueError("地図を使用中です。走行用を終了してから保存してください") from error
+            raise ValueError(busy_message) from error
         yield
+
+
+def lock_map(path):
+    """Keep an edited map stable while Nav2 is using it."""
+    return exclusive_lock(path.with_name(".map.lock"),
+                          "地図を使用中です。走行用を終了してから保存してください")
 
 
 def atomic_write(path, data):

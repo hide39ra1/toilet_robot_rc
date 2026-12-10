@@ -4,6 +4,7 @@ import json
 import math
 import os
 from pathlib import Path
+import signal
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -20,6 +21,7 @@ from launchers import ROS_SHELL, desktop_argument, install, launch, pick_map
 from map_store import FREE, WALL, UNKNOWN, MapStore, lock_map, read_pgm
 from nav_config import parameters
 from protocol import drive_command
+from runtime import lock_robot
 from server import make_server
 
 
@@ -145,6 +147,27 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(command[-2:], ["--stop-margin", "0.2"])
         self.assertEqual(popen.call_args_list[1].args[0], ["xdg-open", "http://127.0.0.1:8788"])
 
+    def test_launcher_forwards_shutdown_to_the_started_program(self):
+        process = MagicMock()
+        process.__enter__.return_value = process
+        process.stdout.__iter__.side_effect = KeyboardInterrupt
+        process.poll.return_value = None
+        args = SimpleNamespace(mode="edit")
+        with patch("launchers.subprocess.Popen", return_value=process), patch("builtins.print"):
+            with self.assertRaises(KeyboardInterrupt):
+                launch(args, (self.store.map_path, "--saved"))
+        process.send_signal.assert_called_once_with(signal.SIGINT)
+        process.wait.assert_called_once_with()
+
+    def test_robot_lock_prevents_competing_tools_and_releases_after_exit(self):
+        with patch("runtime.DATA_DIRECTORY", self.root / "data"):
+            with lock_robot():
+                with self.assertRaisesRegex(ValueError, "走行用または速度計測が起動中"):
+                    with lock_robot():
+                        self.fail("a second tool took the robot lock")
+            with lock_robot():
+                pass
+
     def test_drive_controls_pass_destinations_and_stop_to_navigation(self):
         bridge = Mock()
         driver = DriveControls(MapStore.open_saved(self.store.map_path), bridge)
@@ -172,6 +195,7 @@ class PrototypeTest(unittest.TestCase):
                      "--length", ".60", "--width", ".55", "--calibration", str(calibration),
                      "--stop-margin", ".65"]
         with patch.object(sys, "argv", arguments), patch.dict(sys.modules, {"live": live}), \
+                patch("runtime.DATA_DIRECTORY", self.root / "data"), \
                 patch("drive.make_server", return_value=server), patch("builtins.print"):
             self.assertEqual(drive_main(), 0)
         self.assertEqual(live.LiveNavigation.call_args.args[1], self.store.map_path)

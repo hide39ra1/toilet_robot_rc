@@ -1,10 +1,9 @@
 """Run the navigation stack and bridge its admitted velocity commands to the ESP32."""
 
+from contextlib import ExitStack
 from dataclasses import dataclass
 import math
-import os
 from pathlib import Path
-import signal
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import RLock, Thread
@@ -29,6 +28,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 from nav_config import parameters
 from protocol import drive_command
+from runtime import stop_ros_group
 
 
 HERE = Path(__file__).resolve().parent
@@ -152,30 +152,24 @@ class LiveNavigation:
             raise
 
     def __exit__(self, *_):
-        with self.lock:
-            self.faulted = True
-            self.finish("停止", "操作画面を終了しました")
-        if self.executor:
-            self.executor.shutdown(timeout_sec=1.0)
-        if self.thread:
-            self.thread.join(timeout=1.0)
-        if self.node:
-            self.node.destroy_node()
-        if self.initialized:
-            rclpy.try_shutdown()
-        if self.board:
-            self.board.close()
-        if self.stack and self.stack.poll() is None:
-            try:
-                os.killpg(self.stack.pid, signal.SIGINT)
-                self.stack.wait(timeout=6.0)
-            except ProcessLookupError:
-                pass
-            except subprocess.TimeoutExpired:
-                os.killpg(self.stack.pid, signal.SIGKILL)
-                self.stack.wait()
-        if self.temporary:
-            self.temporary.cleanup()
+        with ExitStack() as cleanup:
+            if self.temporary:
+                cleanup.callback(self.temporary.cleanup)
+            if self.stack:
+                cleanup.callback(stop_ros_group, self.stack)
+            if self.board:
+                cleanup.callback(self.board.close)
+            with self.lock:
+                self.faulted = True
+                self.finish("停止", "操作画面を終了しました")
+            if self.executor:
+                self.executor.shutdown(timeout_sec=1.0)
+            if self.thread:
+                self.thread.join(timeout=1.0)
+            if self.node:
+                self.node.destroy_node()
+            if self.initialized:
+                rclpy.try_shutdown()
 
     def spin(self):
         try:

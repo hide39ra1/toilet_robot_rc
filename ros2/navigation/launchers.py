@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -14,6 +15,7 @@ import yaml
 
 from calibrate import CALIBRATION_PATH
 from map_store import MapStore, NotSavedMap, atomic_write
+from runtime import install_shutdown_signals
 
 
 HERE = Path(__file__).resolve().parent
@@ -116,24 +118,38 @@ def launch(args, selection):
     else:
         ros = ["bash", "-c", ROS_SHELL, "地点指定走行", str(args.ros_workspace)]
         if not CALIBRATION_PATH.is_file():
-            result = subprocess.run([*ros, sys.executable, str(HERE / "calibrate.py")])
-            if result.returncode:
-                return result.returncode
+            with subprocess.Popen([*ros, sys.executable, str(HERE / "calibrate.py")]) as calibration:
+                try:
+                    result = calibration.wait()
+                except KeyboardInterrupt:
+                    if calibration.poll() is None:
+                        calibration.send_signal(signal.SIGTERM)
+                    calibration.wait()
+                    raise
+            if result:
+                return result
         command = [*ros, sys.executable, str(HERE / "drive.py"), map_option, str(map_path),
                    "--length", str(args.length), "--width", str(args.width), "--stop-margin", str(args.stop_margin)]
 
     print("終了するときは、この端末で Ctrl+C を押してください。", flush=True)
     heading = APPS[args.mode][0] + " " + url
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace") as process:
-        for line in process.stdout:
-            print(line, end="", flush=True)
-            if line.rstrip() == heading or line.startswith(heading + "  読み込んだ地図: "):
-                try:
-                    subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, start_new_session=True)
-                except OSError:
-                    print(f"ブラウザで {url} を開いてください。", flush=True)
-        return process.wait()
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                          errors="replace", start_new_session=True) as process:
+        try:
+            for line in process.stdout:
+                print(line, end="", flush=True)
+                if line.rstrip() == heading or line.startswith(heading + "  読み込んだ地図: "):
+                    try:
+                        subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL, start_new_session=True)
+                    except OSError:
+                        print(f"ブラウザで {url} を開いてください。", flush=True)
+            return process.wait()
+        except KeyboardInterrupt:
+            if process.poll() is None:
+                process.send_signal(signal.SIGINT)
+            process.wait()
+            raise
 
 
 def main():
@@ -167,4 +183,5 @@ def main():
 
 
 if __name__ == "__main__":
+    install_shutdown_signals()
     raise SystemExit(main())

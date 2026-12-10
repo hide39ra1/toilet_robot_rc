@@ -11,6 +11,7 @@ import yaml
 
 from calibrate import CALIBRATION_PATH, LIDAR, SPEED_KEYS, parse_speeds, read_speeds
 from map_store import STATIONS, MapStore, lock_map
+from runtime import install_shutdown_signals, lock_robot
 from server import make_server
 
 
@@ -85,6 +86,7 @@ def main():
         from live import LiveNavigation
 
         with ExitStack() as cleanup:
+            cleanup.enter_context(lock_robot())
             source = args.map.resolve(strict=True)
             cleanup.enter_context(lock_map(source))
             store = MapStore.open_saved(source)
@@ -93,6 +95,7 @@ def main():
             server = cleanup.enter_context(make_server(app, args.port, "drive", app.status))
             cleanup.enter_context(live)
             print(f"地点指定走行 http://127.0.0.1:{args.port}  読み込んだ地図: {store.map_path}", flush=True)
+            print(f"Nav2ログ: {store.map_path.with_name('navigation.log')}", flush=True)
             server.serve_forever()
     except KeyboardInterrupt:
         return 0
@@ -102,4 +105,5 @@ def main():
 
 
 if __name__ == "__main__":
+    install_shutdown_signals()
     raise SystemExit(main())
