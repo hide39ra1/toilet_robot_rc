@@ -55,7 +55,7 @@ ROS 2 Jazzyの環境と、ビルド済みの `toilet_robot_mapping`、`sllidar_r
 
 計測プログラムはLiDARのオドメトリを読み取ります。各案内で Enter を押し、手動で前進・横移動・旋回を順に行います。結果は `~/.toilet-robot-navigation/speeds.json` に保存されます。以降は保存された速度が自動で読み込まれます。走行条件が変わったときは計測をやり直してください。
 
-編集用が保存した `map.yaml` を指定します。車体は前後48 cm、左右44 cmです。車体外周の各辺に5 cmを加えた、前後58 cm・左右54 cmの長方形を経路計算と停止判定に使います。地図作成と走行で、機体中心から前18.5 cm・左19 cmにあるLiDARの取付位置を使います。寸法と取付位置の設定は `nav_config.py` にあります。
+編集用が保存した `map.yaml` を指定します。車体は前後48 cm、左右44 cmです。車体外周の各辺に5 cmを加えた、前後58 cm・左右54 cmの長方形を経路計算と停止判定に使います。地図作成と走行で、機体中心から後ろ22 cm・左20 cmにあるLiDARの取付位置を使います。寸法と取付位置の設定は `nav_config.py` にあります。
 
     read -r -p '保存済み地図のパス: ' saved_map
     python3 ros2/navigation/drive.py --map "$saved_map"

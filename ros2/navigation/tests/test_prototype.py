@@ -349,7 +349,7 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(tree, Path(__file__).resolve().parents[1] / "navigate.xml")
         self.assertTrue(tree.is_file())
 
-    def test_shared_lidar_stack_places_the_sensor_forward_and_left_of_base(self):
+    def test_shared_lidar_stack_places_the_sensor_behind_and_left_of_base(self):
         modules = {
             "launch": "LaunchDescription",
             "launch.actions": "DeclareLaunchArgument ExecuteProcess",
@@ -368,8 +368,8 @@ class PrototypeTest(unittest.TestCase):
         coordinates = dict(zip(transform["arguments"][::2], transform["arguments"][1::2]))
         self.assertEqual(coordinates["--frame-id"], "base_link")
         self.assertEqual(coordinates["--child-frame-id"], "laser")
-        self.assertEqual(float(coordinates["--x"]), .185)
-        self.assertEqual(float(coordinates["--y"]), .19)
+        self.assertEqual(float(coordinates["--x"]), -.22)
+        self.assertEqual(float(coordinates["--y"]), .20)
         self.assertAlmostEqual(float(coordinates["--yaw"]), math.pi)
 
     def test_serial_command_axes_limits_and_stop(self):

@@ -505,7 +505,7 @@ class LiveTest(unittest.TestCase):
             header=SimpleNamespace(stamp=stamp, frame_id="laser"),
             angle_min=0.0, angle_increment=.1, range_min=.1, range_max=4.0, ranges=[2.0])
         mounting = SimpleNamespace(transform=SimpleNamespace(
-            translation=SimpleNamespace(x=.185, y=.19),
+            translation=SimpleNamespace(x=-.22, y=.20),
             rotation=SimpleNamespace(x=0.0, y=0.0, z=1.0, w=0.0)))
         self.nav.tf = Mock()
         self.nav.tf.lookup_transform.side_effect = [LookupError(), mounting]
@@ -513,8 +513,8 @@ class LiveTest(unittest.TestCase):
                 patch.object(live.Time, "from_msg", return_value=stamp):
             self.nav.raw_scan(reading)
             self.assertEqual(self.nav.scan_snapshot(),
-                             {"state": "live", "points": [[-1.815, .19, True]], "pose": None,
-                              "sensor": (.185, .19)})
+                             {"state": "live", "points": [[-2.22, .20, True]], "pose": None,
+                              "sensor": (-.22, .20)})
         with patch.object(live.time, "monotonic", return_value=11):
             self.assertEqual(self.nav.scan_snapshot(), {"state": "waiting", "points": [], "pose": None})
 

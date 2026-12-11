@@ -12,8 +12,8 @@ VEHICLE_WIDTH = 0.44
 STOP_MARGIN = 0.05
 
 # base_link is at the center of the wheel layout. +X is forward and +Y is left.
-LIDAR_FORWARD = 0.185
-LIDAR_LEFT = 0.19
+LIDAR_FORWARD = -0.22
+LIDAR_LEFT = 0.20
 LIDAR_YAW = math.pi
 
 
