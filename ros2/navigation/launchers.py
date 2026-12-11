@@ -15,6 +15,7 @@ import yaml
 
 from calibrate import CALIBRATION_PATH
 from map_store import MapStore, NotSavedMap, atomic_write
+from nav_config import VEHICLE_LENGTH, VEHICLE_WIDTH
 from runtime import install_shutdown_signals
 
 
@@ -159,8 +160,8 @@ def main():
         options = modes.add_parser(mode)
         options.add_argument("--map", type=Path, help="initial file shown in the map chooser")
         if mode != "edit":
-            options.add_argument("--length", required=True, type=float)
-            options.add_argument("--width", required=True, type=float)
+            options.add_argument("--length", default=VEHICLE_LENGTH, type=float)
+            options.add_argument("--width", default=VEHICLE_WIDTH, type=float)
             # Existing desktop entries can still pass this argument.
             options.add_argument("--stop-margin", type=float, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
             options.add_argument("--ros-workspace", type=Path, default=Path.home() / "toilet_robot_ros2")

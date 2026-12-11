@@ -28,3 +28,14 @@ def drive_command(velocity, limits, min_pwm=0.0):
         units[peak_axis] += shortfall if axes[peak_axis] > 0 else -shortfall
     x, y, yaw = units
     return f"NAV DRIVE {x} {y} {yaw}\n".encode("ascii")
+
+
+def command_axes(command):
+    return tuple(map(int, command.split()[2:]))
+
+
+def estimated_motion(command, limits):
+    x, right, clockwise = command_axes(command)
+    # The manual low mode used for calibration applies 80% to translation and
+    # 64% to a pure turn. Use the wire command after the minimum PWM boost.
+    return (x * limits[0] / 800, -right * limits[1] / 800, -clockwise * limits[2] / 640)

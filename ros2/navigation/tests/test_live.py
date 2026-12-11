@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from recovery import escape_direction
+from nav_config import VEHICLE_LENGTH, VEHICLE_WIDTH
+from recovery import approach_hits, escape_direction
 
 
 def load_live():
@@ -55,7 +56,8 @@ live = load_live()
 
 class LiveTest(unittest.TestCase):
     def setUp(self):
-        args = SimpleNamespace(max_forward=.4, max_sideways=.3, max_turn=.5, min_pwm=0.0, length=.6, width=.6)
+        args = SimpleNamespace(max_forward=.4, max_sideways=.3, max_turn=.5, min_pwm=0.0,
+                               length=VEHICLE_LENGTH, width=VEHICLE_WIDTH)
         self.nav = live.LiveNavigation(args, Path("map.yaml"))
         self.nav.stack = Mock()
         self.nav.stack.poll.return_value = None
@@ -101,7 +103,7 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(self.nav.state, "横移動で位置合わせ中")
 
     def test_alignment_requires_lateral_clearance_and_preserves_stop_and_final_yaw(self):
-        self.set_travel_scene((.08, -.85), (-.08, -.85), (0, -.5))
+        self.set_travel_scene((.08, -.85), (-.08, -.85), (0, -.4))
         self.nav.position = (0, 0, 0)
         self.nav.goal.pose = (.02, -.22, 1.2)
         self.nav.ready = True
@@ -124,7 +126,7 @@ class LiveTest(unittest.TestCase):
             self.assertFalse(self.nav.alignment_active)
 
     def test_projected_obstacle_pauses_before_contact_and_keeps_the_goal_during_escape(self):
-        self.set_travel_scene((.15, .08), (.08, -.85), (-.08, -.85))
+        self.set_travel_scene((.34, .12), (.08, -.85), (-.08, -.85))
         goal = self.nav.goal
         goal.pose = (2, 3, 0)
         self.nav.step(10)
@@ -134,17 +136,51 @@ class LiveTest(unittest.TestCase):
         self.assertIs(self.nav.recovery_goal, goal)
         self.nav.result(goal, None)
 
-        self.set_travel_scene((.15, .08), (.08, -.85))
+        self.set_travel_scene((.34, .12), (.08, -.85))
         self.refresh_sensors(10.75)
         self.nav.step(10.75)
         self.assertEqual(self.nav.state, "退避待ち")
         self.nav.board.send.assert_not_called()
 
-        self.set_travel_scene((.15, .08), (.08, -.85), (-.08, -.85))
+        self.set_travel_scene((.34, .12), (.08, -.85), (-.08, -.85))
         self.nav.step(10.8)
         self.nav.board.send.assert_called_once_with(b"NAV DRIVE 0 800 0\n", 10.8)
         self.assertEqual(self.nav.state, "退避中")
         self.assertIs(self.nav.recovery_goal, goal)
+
+    def test_rotation_uses_the_actual_pwm_and_holds_the_destination_before_retreat(self):
+        self.set_travel_scene((.22, .303), (.08, -.85), (-.08, -.85))
+        goal = self.nav.goal
+        goal.pose = (2, 3, 0)
+        self.nav.args.min_pwm = 1.0
+        self.nav.command = (0, 0, .06)
+        self.nav.step(10)
+        self.assertIn("旋回", self.nav.detail)
+        self.nav.board.send.assert_not_called()
+        self.nav.board.stop.assert_called_once_with()
+        self.assertIs(self.nav.recovery_goal, goal)
+        self.nav.result(goal, None)
+        self.refresh_sensors(10.75)
+        self.nav.step(10.75)
+        self.nav.board.send.assert_called_once_with(b"NAV DRIVE 0 800 0\n", 10.75)
+
+    def test_narrow_straight_corridor_does_not_require_turning_clearance(self):
+        bounds = self.nav.protection
+        self.set_travel_scene((.22, .303), (.22, -.303))
+        points = self.nav.collision_points(10)
+        self.assertEqual(approach_hits(points, (.4, 0, 0), bounds), [])
+        for sign in (-1, 1):
+            with self.subTest(sign=sign):
+                self.assertEqual(approach_hits(points, (0, 0, sign * .625), bounds),
+                                 [point for point in points if point[1] * sign > 0])
+
+    def test_rotation_sweeps_map_cells_even_outside_the_live_lidar_sector(self):
+        self.set_travel_scene((1, 0))
+        self.nav.store.is_free = lambda column, row: (column, row) != (10, 21)
+        args = (self.nav.protection, self.nav.store, self.nav.position)
+        self.assertEqual(approach_hits([(1, 0)], (.4, 0, 0), *args), [])
+        self.assertEqual(approach_hits([(1, 0)], (0, 0, -.625), *args), [])
+        self.assertTrue(approach_hits([(1, 0)], (0, 0, .625), *args))
 
     def test_motor_pwm_is_observed_while_idle_and_reported_with_sent_axes(self):
         port = Mock()
@@ -272,7 +308,7 @@ class LiveTest(unittest.TestCase):
         goal = self.nav.goal
         goal.pose = (2, 3, 0)
         # Wall on the left with live returns on both sides of the proposed rightward direction.
-        self.set_travel_scene((0, .08), (.08, -.85), (-.08, -.85))
+        self.set_travel_scene((0, .24), (.08, -.85), (-.08, -.85))
         self.nav.obstacle(SimpleNamespace(action_type=1, polygon_name="stop_zone"))
         self.nav.step(10)
         self.assertIs(self.nav.recovery_goal, goal)
@@ -298,14 +334,15 @@ class LiveTest(unittest.TestCase):
         self.nav.start_goal.assert_called_once_with("a", goal.pose, 12.0)
 
     def test_escape_rejects_a_new_live_obstacle_or_nonfree_map_cells(self):
-        points = [(0, .08), (.08, -.85), (-.08, -.85)]
+        points = [(0, .24), (.08, -.85), (-.08, -.85)]
         store = SimpleNamespace(resolution=.05, is_free=lambda *_: True,
                                 cell_pose=lambda *_: {"column": 15, "row": 15, "heading": 0})
-        self.assertEqual(escape_direction(points, store, (0, 0, 0), .6, .6), (0, -1))
-        self.assertIsNone(escape_direction([*points, (0, -.51)], store, (0, 0, 0), .6, .6))
-        self.assertIsNone(escape_direction(points[:2], store, (0, 0, 0), .6, .6))
-        store.is_free = lambda column, row: row < 24
-        self.assertIsNone(escape_direction(points, store, (0, 0, 0), .6, .6))
+        args = (store, (0, 0, 0), VEHICLE_LENGTH, VEHICLE_WIDTH)
+        self.assertEqual(escape_direction(points, *args), (0, -1))
+        self.assertIsNone(escape_direction([*points, (0, -.42)], *args))
+        self.assertIsNone(escape_direction(points[:2], *args))
+        store.is_free = lambda column, row: row < 23
+        self.assertIsNone(escape_direction(points, *args))
 
     def test_manual_input_cancels_a_destination_while_esp32_is_idle(self):
         port = Mock()
@@ -468,7 +505,7 @@ class LiveTest(unittest.TestCase):
             header=SimpleNamespace(stamp=stamp, frame_id="laser"),
             angle_min=0.0, angle_increment=.1, range_min=.1, range_max=4.0, ranges=[2.0])
         mounting = SimpleNamespace(transform=SimpleNamespace(
-            translation=SimpleNamespace(x=0.0, y=0.0),
+            translation=SimpleNamespace(x=.185, y=.19),
             rotation=SimpleNamespace(x=0.0, y=0.0, z=1.0, w=0.0)))
         self.nav.tf = Mock()
         self.nav.tf.lookup_transform.side_effect = [LookupError(), mounting]
@@ -476,7 +513,8 @@ class LiveTest(unittest.TestCase):
                 patch.object(live.Time, "from_msg", return_value=stamp):
             self.nav.raw_scan(reading)
             self.assertEqual(self.nav.scan_snapshot(),
-                             {"state": "live", "points": [[-2.0, 0.0, True]], "pose": None})
+                             {"state": "live", "points": [[-1.815, .19, True]], "pose": None,
+                              "sensor": (.185, .19)})
         with patch.object(live.time, "monotonic", return_value=11):
             self.assertEqual(self.nav.scan_snapshot(), {"state": "waiting", "points": [], "pose": None})
 

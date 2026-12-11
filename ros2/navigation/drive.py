@@ -11,6 +11,7 @@ import yaml
 
 from calibrate import CALIBRATION_PATH, LIDAR, SPEED_KEYS, parse_speeds, read_speeds
 from map_store import STATIONS, MapStore, lock_map
+from nav_config import VEHICLE_LENGTH, VEHICLE_WIDTH
 from protocol import ESP32, NAV_MAX_PWM
 from runtime import install_shutdown_signals, lock_robot
 from scan_filter import REAR_HALF_ANGLE
@@ -63,14 +64,14 @@ def main():
     parser.add_argument("--live", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     parser.add_argument("--lidar", default=LIDAR)
     parser.add_argument("--serial", default=ESP32)
-    parser.add_argument("--length", type=float, required=True, help="vehicle length including protrusions (m)")
-    parser.add_argument("--width", type=float, required=True, help="vehicle width including protrusions (m)")
+    parser.add_argument("--length", type=float, default=VEHICLE_LENGTH, help="vehicle length including protrusions (m)")
+    parser.add_argument("--width", type=float, default=VEHICLE_WIDTH, help="vehicle width including protrusions (m)")
     parser.add_argument("--calibration", type=Path, default=CALIBRATION_PATH,
                         help="speed measurements saved by calibrate.py")
     parser.add_argument("--max-forward", type=float, help="override measured speeds together (m/s)")
     parser.add_argument("--max-sideways", type=float, help="override measured speeds together (m/s)")
     parser.add_argument("--max-turn", type=float, help="override measured speeds together (rad/s)")
-    # Accept commands saved before the stop zone used fixed LiDAR coordinates.
+    # Keep accepting legacy commands. The protective margin comes from nav_config.
     parser.add_argument("--stop-margin", type=float, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     parser.add_argument("--min-pwm", type=float, default=NAV_MAX_PWM,
                         help="minimum peak wheel PWM for motion, 0 to 1 (default: 1)")

@@ -32,8 +32,9 @@ from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from nav_config import COLLISION_SCAN_MAX_AGE, COLLISION_SCAN_TOPIC, parameters
-from protocol import drive_command
-from recovery import ESCAPE_DISTANCE, ESCAPE_DURATION, ESCAPE_PWM, alignment_direction, approach_hits, escape_direction
+from protocol import command_axes, drive_command, estimated_motion
+from recovery import (ESCAPE_DISTANCE, ESCAPE_DURATION, ESCAPE_PWM, alignment_direction, approach_hits,
+                      escape_direction, protected_footprint)
 from runtime import stop_ros_group
 from scan_view import projected_beams, scan_points
 
@@ -133,7 +134,7 @@ class Board:
             self.write(b"\nNAV ARM\n")
         elif self.stage == "ready":
             self.write(command)
-            self.drive_axes = [int(value) / 10 for value in command.split()[2:]]
+            self.drive_axes = [axis / 10 for axis in command_axes(command)]
 
     def output_snapshot(self, now):
         return {"axes": self.drive_axes, "pwm": self.motor_pwm if now - self.motor_pwm_time < 0.65 else None}
@@ -160,6 +161,7 @@ class LiveNavigation:
         self.args, self.map_path = args, map_path
         self.store = store
         self.limits = (args.max_forward, args.max_sideways, args.max_turn)
+        self.protection = protected_footprint(args.length, args.width)
         self.lock = RLock()
         self.state = "起動中"
         self.detail = "LiDARとNav2の起動を待っています"
@@ -338,7 +340,7 @@ class LiveNavigation:
         mounting = planar_pose(sensor.translation, sensor.rotation)
         if mounting is None or not all(map(math.isfinite, (scan.angle_min, scan.angle_increment))):
             return {"state": "mounting", "points": [], "pose": None}
-        return {"state": "live", "points": scan_points(scan, mounting), "pose": pose}
+        return {"state": "live", "points": scan_points(scan, mounting), "pose": pose, "sensor": mounting[:2]}
 
     def odom(self, message):
         pose = planar_pose(message.pose.pose.position, message.pose.pose.orientation)
@@ -571,7 +573,8 @@ class LiveNavigation:
             self.state, self.detail = "復帰待ち", "行き先を保持し、停止とセンサーの確認を待っています"
             return
         points = self.collision_points(now)
-        approaching = approach_hits(points, self.approach_command) if self.approach_command else []
+        approaching = (approach_hits(points, self.approach_command, self.protection, self.store, self.position)
+                       if self.approach_command else [])
         if self.ready and not approaching:
             self.stop_escape(now)
             if self.retry_count >= RECOVERY_ATTEMPTS:
@@ -739,10 +742,13 @@ class LiveNavigation:
         elif now - self.command_time > 0.25:
             self.finish("停止", "速度指令の通信が途切れました")
         else:
-            if approach_hits(self.collision_points(now), self.command):
-                self.postpone_goal(now, "障害物接近で停止", "現在の指令で保護範囲に入りそうです",
-                                   approach=self.command)
+            command = drive_command(self.command, self.limits, self.args.min_pwm)
+            motion = estimated_motion(command, self.limits)
+            if approach_hits(self.collision_points(now), motion, self.protection, self.store, self.position):
+                detail = ("旋回すると機体の角が壁や障害物に近づきます" if motion[2]
+                          else "進行方向の障害物が保護範囲に入りそうです")
+                self.postpone_goal(now, "障害物接近で停止", detail, approach=motion)
                 return
-            self.board.send(drive_command(self.command, self.limits, self.args.min_pwm), now)
+            self.board.send(command, now)
             if self.board.stage == "ready":
                 self.state = "横移動で位置合わせ中" if self.alignment_active else "走行中"

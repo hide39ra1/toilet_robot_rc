@@ -7,28 +7,30 @@ from pathlib import Path
 COLLISION_SCAN_MAX_AGE = 0.70
 COLLISION_SCAN_TOPIC = "/collision_scan"
 GOAL_XY_TOLERANCE = 0.10
+VEHICLE_LENGTH = 0.48
+VEHICLE_WIDTH = 0.44
+STOP_MARGIN = 0.05
 
-# The LiDAR and base_link share an origin. +X is forward and +Y is left.
-STOP_ZONE_POINTS = [
-    [0.10, 0.10],
-    [0.10, -0.40],
-    [-0.40, -0.40],
-    [-0.40, 0.10],
-]
+# base_link is at the center of the wheel layout. +X is forward and +Y is left.
+LIDAR_FORWARD = 0.185
+LIDAR_LEFT = 0.19
+LIDAR_YAW = math.pi
+
+
+def protected_half_extents(length, width):
+    return (round(length / 2 + STOP_MARGIN, 6), round(width / 2 + STOP_MARGIN, 6))
 
 
 def parameters(args, map_path):
     vx, vy, wz = args.max_forward, args.max_sideways, args.max_turn
-    half_x, half_y = args.length / 2, args.width / 2
-
-    def rectangle(x, y):
-        return str([[x, y], [x, -y], [-x, -y], [-x, y]])
+    half_x, half_y = protected_half_extents(args.length, args.width)
+    footprint = str([[half_x, half_y], [half_x, -half_y], [-half_x, -half_y], [-half_x, half_y]])
 
     def costmap(frame, rolling):
         values = {
             "global_frame": frame, "robot_base_frame": "base_link", "rolling_window": rolling,
             "update_frequency": 10.0 if rolling else 3.0, "publish_frequency": 2.0,
-            "footprint": rectangle(half_x, half_y), "footprint_padding": 0.02,
+            "footprint": footprint, "footprint_padding": 0.0,
             "transform_tolerance": 0.4, "always_send_full_costmap": True,
             "track_unknown_space": True,
             "plugins": ["static_layer", "obstacle_layer", "inflation_layer"],
@@ -38,7 +40,7 @@ def parameters(args, map_path):
                                "scan": {"topic": "/scan", "data_type": "LaserScan", "marking": True,
                                         "clearing": True, "obstacle_max_range": 3.5, "raytrace_max_range": 4.0}},
             "inflation_layer": {"plugin": "nav2_costmap_2d::InflationLayer",
-                                "inflation_radius": max(half_x, half_y) + 0.20, "cost_scaling_factor": 3.0},
+                                "inflation_radius": min(half_x, half_y), "cost_scaling_factor": 3.0},
         }
         if rolling:
             edge = max(4, math.ceil(2 * (max(half_x, half_y) + 1)))
@@ -100,7 +102,7 @@ def parameters(args, map_path):
             "base_shift_correction": False, "source_timeout": COLLISION_SCAN_MAX_AGE, "stop_pub_timeout": 1.0,
             "polygons": ["stop_zone"],
             "stop_zone": {"type": "polygon", "action_type": "stop", "min_points": 1,
-                          "points": str(STOP_ZONE_POINTS)},
+                          "points": footprint},
             "observation_sources": ["scan"],
             "scan": {"type": "pointcloud", "topic": COLLISION_SCAN_TOPIC, "min_height": 0.0, "max_height": 0.01},
         }},

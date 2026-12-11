@@ -29,7 +29,9 @@ mapOverlay = (context) => {
   const cos = Math.cos(heading) / map.resolution;
   const sin = Math.sin(heading) / map.resolution;
   const size = Math.max(1, 1.8 * map.width / (canvas.clientWidth || map.width));
-  drawRearSector(context, column, row, lidarRange / map.resolution, heading, size / 2);
+  const [sensorForward, sensorLeft] = scan.sensor ?? [0, 0];
+  drawRearSector(context, column + sensorForward * cos - sensorLeft * sin,
+    row - sensorForward * sin - sensorLeft * cos, lidarRange / map.resolution, heading, size / 2);
   for (const [forward, left, excluded] of scan.points) {
     const x = column + forward * cos - left * sin;
     const y = row - forward * sin - left * cos;
@@ -42,6 +44,7 @@ function drawLidar() {
   const context = lidarContext;
   const center = lidarCanvas.width / 2;
   const scale = (center - 17) / lidarRange;
+  const [sensorForward, sensorLeft] = scan?.sensor ?? [0, 0];
   context.clearRect(0, 0, lidarCanvas.width, lidarCanvas.height);
   drawRearSector(context, center, center, lidarRange * scale, Math.PI / 2, 1.2);
   context.strokeStyle = "#dbe3db";
@@ -58,9 +61,10 @@ function drawLidar() {
     context.fillText(metres + " m", center + metres * scale / Math.SQRT2 + 3, center + metres * scale / Math.SQRT2);
   }
   for (const [forward, left, excluded] of scan?.points ?? []) {
-    if (forward ** 2 + left ** 2 > lidarRange ** 2) continue;
+    const x = forward - sensorForward, y = left - sensorLeft;
+    if (x ** 2 + y ** 2 > lidarRange ** 2) continue;
     context.fillStyle = lidarColors[Number(excluded)];
-    context.fillRect(center - left * scale - 1, center - forward * scale - 1, 2, 2);
+    context.fillRect(center - y * scale - 1, center - x * scale - 1, 2, 2);
   }
   context.fillStyle = "#185947";
   context.beginPath();

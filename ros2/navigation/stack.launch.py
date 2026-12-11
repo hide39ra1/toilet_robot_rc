@@ -1,7 +1,7 @@
 """LiDAR, vehicle TF and the fixed-map Nav2 stack."""
 
-import math
 from pathlib import Path
+from runpy import run_path
 import sys
 
 from launch import LaunchDescription
@@ -15,7 +15,8 @@ def generate_launch_description():
     params = LaunchConfiguration("params")
     lidar = LaunchConfiguration("lidar")
     odometry_only = LaunchConfiguration("odometry_only")
-    laser_yaw = str(math.pi)
+    # ROS launches this file by path, including when the mapping launcher includes it.
+    geometry = run_path(str(Path(__file__).with_name("nav_config.py")))
     scan_filter = Path(__file__).with_name("scan_filter.py")
     localization = [
         ("nav2_map_server", "map_server", "map_server"),
@@ -32,7 +33,8 @@ def generate_launch_description():
         DeclareLaunchArgument("lidar"),
         DeclareLaunchArgument("odometry_only", default_value="false"),
         Node(package="tf2_ros", executable="static_transform_publisher",
-             arguments=["--x", "0", "--y", "0", "--z", "0", "--yaw", laser_yaw,
+             arguments=["--x", str(geometry["LIDAR_FORWARD"]), "--y", str(geometry["LIDAR_LEFT"]),
+                        "--z", "0", "--yaw", str(geometry["LIDAR_YAW"]),
                         "--frame-id", "base_link", "--child-frame-id", "laser"]),
         Node(package="sllidar_ros2", executable="sllidar_node", name="sllidar_node", output="screen",
              remappings=[("scan", "/scan_raw")],

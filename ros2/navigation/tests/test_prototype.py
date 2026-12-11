@@ -4,6 +4,7 @@ import json
 import math
 import os
 from pathlib import Path
+from runpy import run_path
 import signal
 import sys
 from tempfile import TemporaryDirectory
@@ -214,8 +215,7 @@ class PrototypeTest(unittest.TestCase):
         calibration = self.root / "speeds.json"
         calibration.write_text(json.dumps({"pwm": .8, "max_forward": .4,
                                            "max_sideways": .3, "max_turn": .5}), encoding="utf-8")
-        arguments = ["drive.py", "--map", str(self.store.map_path),
-                     "--length", ".60", "--width", ".55", "--calibration", str(calibration),
+        arguments = ["drive.py", "--map", str(self.store.map_path), "--calibration", str(calibration),
                      "--stop-margin", ".65"]
         with patch.object(sys, "argv", arguments), patch.dict(sys.modules, {"live": live}), \
                 patch("runtime.DATA_DIRECTORY", self.root / "data"), \
@@ -224,6 +224,8 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(live.LiveNavigation.call_args.args[1], self.store.map_path)
         self.assertEqual(live.LiveNavigation.call_args.args[0].max_sideways, .3)
         self.assertEqual(live.LiveNavigation.call_args.args[0].min_pwm, 1.0)
+        self.assertEqual(live.LiveNavigation.call_args.args[0].length, .48)
+        self.assertEqual(live.LiveNavigation.call_args.args[0].width, .44)
         bridge.__enter__.assert_called_once()
         server.__enter__.return_value.serve_forever.assert_called_once_with()
 
@@ -325,7 +327,7 @@ class PrototypeTest(unittest.TestCase):
                     thread.join()
 
     def test_navigation_parameters_use_the_edited_map_and_stop_zone(self):
-        args = SimpleNamespace(length=.60, width=.60, max_forward=.4, max_sideways=.3, max_turn=.5)
+        args = SimpleNamespace(length=.48, width=.44, max_forward=.4, max_sideways=.3, max_turn=.5)
         config = parameters(args, self.store.map_path)
         self.assertEqual(config["map_server"]["ros__parameters"]["yaml_filename"], str(self.store.map_path))
         self.assertEqual(config["controller_server"]["ros__parameters"]["FollowPath"]["min_vel_x"], 0.0)
@@ -337,12 +339,38 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(collision["source_timeout"], .70)
         self.assertNotIn("source_timeout", collision["scan"])
         region = collision["stop_zone"]["points"]
-        self.assertEqual(yaml.safe_load(region), [[.10, .10], [.10, -.40], [-.40, -.40], [-.40, .10]])
-        footprint = config["local_costmap"]["local_costmap"]["ros__parameters"]["footprint"]
-        self.assertEqual(yaml.safe_load(footprint), [[.30, .30], [.30, -.30], [-.30, -.30], [-.30, .30]])
+        self.assertEqual(yaml.safe_load(region), [[.29, .27], [.29, -.27], [-.29, -.27], [-.29, .27]])
+        for name in ("local_costmap", "global_costmap"):
+            costmap = config[name][name]["ros__parameters"]
+            self.assertEqual(costmap["footprint"], region)
+            self.assertEqual(costmap["footprint_padding"], 0)
+            self.assertEqual(costmap["inflation_layer"]["inflation_radius"], .27)
         tree = Path(config["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"])
         self.assertEqual(tree, Path(__file__).resolve().parents[1] / "navigate.xml")
         self.assertTrue(tree.is_file())
+
+    def test_shared_lidar_stack_places_the_sensor_forward_and_left_of_base(self):
+        modules = {
+            "launch": "LaunchDescription",
+            "launch.actions": "DeclareLaunchArgument ExecuteProcess",
+            "launch.conditions": "UnlessCondition",
+            "launch.substitutions": "LaunchConfiguration",
+            "launch_ros.actions": "Node",
+            "launch_ros.parameter_descriptions": "ParameterValue",
+        }
+        stubs = {name: SimpleNamespace(**{item: Mock() for item in items.split()})
+                 for name, items in modules.items()}
+        launch_file = Path(__file__).resolve().parents[1] / "stack.launch.py"
+        with patch.dict(sys.modules, stubs):
+            run_path(str(launch_file))["generate_launch_description"]()
+        transform, = [call.kwargs for call in stubs["launch_ros.actions"].Node.call_args_list
+                      if call.kwargs["executable"] == "static_transform_publisher"]
+        coordinates = dict(zip(transform["arguments"][::2], transform["arguments"][1::2]))
+        self.assertEqual(coordinates["--frame-id"], "base_link")
+        self.assertEqual(coordinates["--child-frame-id"], "laser")
+        self.assertEqual(float(coordinates["--x"]), .185)
+        self.assertEqual(float(coordinates["--y"]), .19)
+        self.assertAlmostEqual(float(coordinates["--yaw"]), math.pi)
 
     def test_serial_command_axes_limits_and_stop(self):
         limits = (0.4, 0.3, 0.5)
