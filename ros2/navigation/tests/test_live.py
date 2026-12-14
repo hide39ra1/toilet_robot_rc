@@ -275,6 +275,41 @@ class LiveTest(unittest.TestCase):
         self.nav.step(13.5)
         self.assertTrue(self.nav.ready)
 
+    def test_invalid_collision_source_keeps_destination_until_the_monitor_recovers(self):
+        goal = self.nav.goal
+        goal.pose = (2, 3, 0)
+        stop = SimpleNamespace(action_type=1, polygon_name="invalid source")
+        clear = SimpleNamespace(action_type=0, polygon_name="")
+        self.nav.start_goal = Mock()
+        self.nav.obstacle(stop)
+        self.nav.step(10)
+        self.assertIs(self.nav.recovery_goal, goal)
+        self.assertIn("座標変換", self.nav.detail)
+        self.nav.board.stop.assert_called_once_with()
+        goal.handle.cancel_goal_async.assert_called_once_with()
+        self.nav.result(goal, None)
+
+        for now, event in ((10.25, clear), (10.5, stop), (10.75, clear), (11.5, None)):
+            if event is not None:
+                self.nav.obstacle(event)
+            self.refresh_sensors(now)
+            self.nav.step(now)
+            self.assertIs(self.nav.recovery_goal, goal)
+            self.assertIn("座標変換", self.nav.detail)
+            self.nav.start_goal.assert_not_called()
+            self.nav.board.send.assert_not_called()
+
+        self.refresh_sensors(11.75)
+        self.nav.step(11.75)
+        self.nav.start_goal.assert_called_once_with("a", goal.pose, 11.75)
+        self.nav.board.send.assert_not_called()
+
+    def test_zero_motor_command_is_displayed_as_waiting_to_depart(self):
+        self.nav.command = (0, 0, 0)
+        self.nav.step(10)
+        self.nav.board.send.assert_called_once_with(b"NAV DRIVE 0 0 0\n", 10)
+        self.assertEqual(self.nav.state, "発進待ち")
+
     def test_stall_keeps_destination_for_retry_and_then_holds_after_the_limit(self):
         goal = self.nav.goal
         goal.pose = (2, 3, 0)

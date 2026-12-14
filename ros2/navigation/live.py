@@ -167,6 +167,7 @@ class LiveNavigation:
         self.detail = "LiDARとNav2の起動を待っています"
         self.pending = self.goal = self.initial_sent = None
         self.recovery_goal = self.escape = None
+        self.recovery_reason = ""
         self.approach_command = None
         self.alignment_active = False
         self.retry_after = 0.0
@@ -479,6 +480,7 @@ class LiveNavigation:
     def start_goal(self, name, pose, now):
         goal = Goal(name, now, pose=pose, origin=self.position)
         self.goal = goal
+        self.recovery_reason = ""
         self.path, self.command = [], None
         self.alignment_active = False
         self.state, self.detail = "経路計算中", ""
@@ -529,6 +531,7 @@ class LiveNavigation:
                 if before - after >= 0.35:
                     self.retry_count = self.escape_count = 0
             self.recovery_goal = goal
+            self.recovery_reason = detail
             self.retry_after = now + 0.7
             self.approach_command = approach
 
@@ -546,6 +549,7 @@ class LiveNavigation:
         self.escape = None
         if not retain:
             self.recovery_goal = None
+            self.recovery_reason = ""
             self.approach_command = None
             self.retry_count = self.escape_count = 0
         if cancel and goal:
@@ -570,7 +574,8 @@ class LiveNavigation:
             return
         if self.retiring or not sensors_ready:
             self.stop_escape(now)
-            self.state, self.detail = "復帰待ち", "行き先を保持し、停止とセンサーの確認を待っています"
+            self.state = "復帰待ち"
+            self.detail = self.block_reason or self.recovery_reason or "停止とセンサーの確認を待っています"
             return
         points = self.collision_points(now)
         approaching = (approach_hits(points, self.approach_command, self.protection, self.store, self.position)
@@ -578,7 +583,8 @@ class LiveNavigation:
         if self.ready and not approaching:
             self.stop_escape(now)
             if self.retry_count >= RECOVERY_ATTEMPTS:
-                self.state, self.detail = "走行保留中", "行き先を保持しています。機体と通路を確認してください"
+                self.state = "走行保留中"
+                self.detail = self.recovery_reason or "行き先を保持しています。機体と通路を確認してください"
             elif now >= self.retry_after:
                 goal, self.recovery_goal = self.recovery_goal, None
                 self.approach_command = None
@@ -589,7 +595,7 @@ class LiveNavigation:
         allowed = self.wall_blocked or (self.ready and approaching)
         if not allowed or self.odom_pose is None or not points:
             self.stop_escape(now)
-            self.state, self.detail = "保護範囲確認中", self.block_reason
+            self.state, self.detail = "保護範囲確認中", self.block_reason or self.recovery_reason
             return
         if self.escape is None and (now < self.retry_after or self.escape_count >= RECOVERY_ATTEMPTS):
             self.state, self.detail = "退避待ち", "行き先を保持しています。保護範囲が空くまで停止します"
@@ -730,10 +736,7 @@ class LiveNavigation:
         elif not nav_active:
             self.finish("停止", "Nav2が停止しました。navigation.logを確認してください")
         elif self.block_reason:
-            if self.wall_blocked:
-                self.postpone_goal(now, "保護範囲確認中", self.block_reason)
-            else:
-                self.finish("保護範囲確認中", self.block_reason)
+            self.postpone_goal(now, "保護範囲確認中", self.block_reason)
         elif not self.ready:
             self.finish("停止", "自己位置またはLiDARの更新が途切れました")
         elif self.command is None:
@@ -750,5 +753,9 @@ class LiveNavigation:
                 self.postpone_goal(now, "障害物接近で停止", detail, approach=motion)
                 return
             self.board.send(command, now)
-            if self.board.stage == "ready":
+            if not any(motion):
+                self.state = "発進待ち"
+            elif self.board.stage == "ready":
                 self.state = "横移動で位置合わせ中" if self.alignment_active else "走行中"
+            else:
+                self.state = "発進許可待ち"
