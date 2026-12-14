@@ -19,7 +19,7 @@ from calibrate import measured_speed, read_speeds
 from check_esp32 import check_replies
 from drive import DriveControls, main as drive_main
 from edit_map import MapEditor, main as editor_main
-from launchers import ROS_SHELL, desktop_argument, install, launch, main as launcher_main, pick_map
+from launchers import HERE, ROS_SHELL, desktop_argument, install, launch, launch_mapping, main as launcher_main, pick_map
 from map_store import FREE, WALL, UNKNOWN, MapStore, lock_map, read_pgm
 from nav_config import parameters
 from protocol import drive_command
@@ -103,7 +103,7 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(reloaded.goals["a"]["column"], 6)
         self.assertEqual(reloaded.goals["b"], self.store.goals["b"])
 
-    def test_install_creates_two_launchers_without_a_fixed_map(self):
+    def test_install_creates_three_launchers_without_a_fixed_map(self):
         data = self.root / "desktop-data"
         desktop = self.root / "Desktop"
         desktop.mkdir()
@@ -112,14 +112,37 @@ class PrototypeTest(unittest.TestCase):
                 patch("launchers.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=str(desktop))), \
                 patch.dict("launchers.os.environ", {"XDG_DATA_HOME": str(data)}), patch("builtins.print"):
             self.assertEqual(install(args), 0)
-        edit, drive = ((data / "applications" / name).read_text(encoding="utf-8")
-                       for name in ("toilet-robot-map.desktop", "toilet-robot-drive.desktop"))
+        names = ("toilet-robot-mapping.desktop", "toilet-robot-map.desktop", "toilet-robot-drive.desktop")
+        mapping, edit, drive = ((data / "applications" / name).read_text(encoding="utf-8") for name in names)
+        self.assertIn("Name=LiDARマッピング\n", mapping)
+        self.assertIn(' "mapping"\nTerminal=true\n', mapping)
         self.assertIn(' "edit"\n', edit)
         self.assertIn(' "drive" "--length" ', drive)
-        self.assertNotIn('"--map"', edit + drive)
+        self.assertNotIn('"--map"', mapping + edit + drive)
         self.assertNotIn('"--stop-margin"', drive)
-        self.assertEqual((desktop / "toilet-robot-drive.desktop").read_text(encoding="utf-8"), drive)
+        for name, content in zip(names, (mapping, edit, drive)):
+            self.assertEqual((desktop / name).read_text(encoding="utf-8"), content)
         self.assertEqual(desktop_argument("/a b/50%$"), r'"/a b/50%%\\$"')
+
+    def test_mapping_launcher_uses_the_existing_script_in_the_terminal(self):
+        process = MagicMock()
+        process.__enter__.return_value = process
+        process.wait.return_value = 0
+        with patch.object(sys, "argv", ["launchers.py", "mapping"]), \
+                patch("launchers.pick_map") as chooser, patch("launchers.subprocess.Popen", return_value=process) as popen:
+            self.assertEqual(launcher_main(), 0)
+        chooser.assert_not_called()
+        popen.assert_called_once_with(["bash", str(HERE.parent / "start_mapping.sh")])
+
+    def test_mapping_launcher_closes_the_mapping_script_on_interrupt(self):
+        process = MagicMock()
+        process.__enter__.return_value = process
+        process.wait.side_effect = [KeyboardInterrupt(), 143]
+        process.poll.return_value = None
+        with patch("launchers.subprocess.Popen", return_value=process), self.assertRaises(KeyboardInterrupt):
+            launch_mapping()
+        process.terminate.assert_called_once_with()
+        self.assertEqual(process.wait.call_count, 2)
 
     def test_map_picker_opens_selected_source_or_saved_file(self):
         with patch("launchers.shutil.which", return_value="zenity"), patch("launchers.subprocess.run") as dialog:

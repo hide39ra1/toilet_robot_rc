@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install and run Ubuntu desktop launchers for the editor and the robot."""
+"""Install and run Ubuntu desktop launchers for mapping, editing and driving."""
 
 import argparse
 from html import escape
@@ -21,6 +21,7 @@ from runtime import install_shutdown_signals
 
 HERE = Path(__file__).resolve().parent
 APPS = {
+    "mapping": ("LiDARマッピング", "applications-science", "toilet-robot-mapping.desktop", None),
     "edit": ("地図編集", "accessories-text-editor", "toilet-robot-map.desktop", 8787),
     "drive": ("地点指定走行", "applications-system", "toilet-robot-drive.desktop", 8788),
 }
@@ -58,7 +59,7 @@ def install(args):
             desktop = candidate
 
     for mode, (_, _, filename, _) in APPS.items():
-        arguments = ["--map", args.map.resolve()] if args.map else []
+        arguments = ["--map", args.map.resolve()] if mode != "mapping" and args.map else []
         if mode == "drive":
             arguments.extend(["--length", args.length, "--width", args.width,
                               "--ros-workspace", args.ros_workspace.resolve()])
@@ -71,7 +72,7 @@ def install(args):
             if shutil.which("gio"):
                 subprocess.run(["gio", "set", str(shortcut), "metadata::trusted", "true"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print("アプリ一覧に「地図編集」と「地点指定走行」を追加しました。")
+    print("アプリ一覧に「LiDARマッピング」「地図編集」「地点指定走行」を追加しました。")
     if desktop:
         print("デスクトップにも追加しました。起動を許可する表示が出た場合は、右クリックで「起動を許可」を選びます。")
     return 0
@@ -108,6 +109,18 @@ def pick_map(mode, initial):
             return store.map_path, "--saved" if mode == "edit" else "--map"
         except (OSError, KeyError, ValueError, yaml.YAMLError) as error:
             subprocess.run([zenity, "--error", "--text", escape(str(error))])
+
+
+def launch_mapping():
+    # Keep the terminal attached so Enter and q reach the mapping script.
+    with subprocess.Popen(["bash", str(HERE.parent / "start_mapping.sh")]) as process:
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            if process.poll() is None:
+                process.terminate()
+            process.wait()
+            raise
 
 
 def launch(args, selection):
@@ -158,6 +171,8 @@ def main():
     modes = parser.add_subparsers(dest="mode", required=True)
     for mode in ("install", *APPS):
         options = modes.add_parser(mode)
+        if mode == "mapping":
+            continue
         options.add_argument("--map", type=Path, help="initial file shown in the map chooser")
         if mode != "edit":
             options.add_argument("--length", default=VEHICLE_LENGTH, type=float)
@@ -169,8 +184,11 @@ def main():
     try:
         if args.mode == "install":
             return install(args)
-        selection = pick_map(args.mode, args.map)
-        status = launch(args, selection) if selection is not None else 0
+        if args.mode == "mapping":
+            status = launch_mapping()
+        else:
+            selection = pick_map(args.mode, args.map)
+            status = launch(args, selection) if selection is not None else 0
     except KeyboardInterrupt:
         return 130
     except (OSError, KeyError, ValueError, yaml.YAMLError) as error:
