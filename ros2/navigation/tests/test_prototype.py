@@ -387,7 +387,8 @@ class PrototypeTest(unittest.TestCase):
             costmap = config[name][name]["ros__parameters"]
             self.assertEqual(costmap["footprint"], region)
             self.assertEqual(costmap["footprint_padding"], 0)
-            self.assertEqual(costmap["inflation_layer"]["inflation_radius"], .27)
+            self.assertAlmostEqual(costmap["inflation_layer"]["inflation_radius"], .270001)
+            self.assertGreater(costmap["inflation_layer"]["inflation_radius"], .27)
         tree = Path(config["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"])
         self.assertEqual(tree, Path(__file__).resolve().parents[1] / "navigate.xml")
         self.assertTrue(tree.is_file())
@@ -416,6 +417,9 @@ class PrototypeTest(unittest.TestCase):
         self.assertAlmostEqual(float(coordinates["--yaw"]), math.pi)
         command = stubs["launch.actions"].ExecuteProcess.call_args.kwargs["cmd"]
         self.assertEqual(Path(command[-1]), launch_file.with_name("scan_relay.py"))
+        rf2o, = [call.kwargs for call in stubs["launch_ros.actions"].Node.call_args_list
+                 if call.kwargs["package"] == "rf2o_laser_odometry"]
+        self.assertEqual(rf2o["parameters"][0]["freq"], 20.0)
 
     def test_serial_command_axes_limits_and_stop(self):
         limits = (0.4, 0.3, 0.5)

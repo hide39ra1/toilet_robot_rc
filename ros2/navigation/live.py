@@ -42,6 +42,7 @@ from scan_view import projected_beams, scan_points
 HERE = Path(__file__).resolve().parent
 COLLISION_CLEAR_SECONDS = 1.0
 SCAN_RECEIVE_TIMEOUT = 0.45
+COLLISION_RELAY_PERIOD = 0.02
 RECOVERY_ATTEMPTS = 3
 RC_MOTION = re.compile(rb"^RC: .*? \| vx=([+-]\d+\.\d+) vy=([+-]\d+\.\d+) wz=([+-]\d+\.\d+) \|")
 RC_MOTOR_PWM = re.compile(rb"\bMOTOR_PWM=(?:ON|ZERO) \((\d+)/(\d+)/(\d+)/(\d+)\)")
@@ -225,6 +226,7 @@ class LiveNavigation:
             self.node.create_subscription(Twist, "/cmd_vel", self.velocity, 10)
             self.node.create_subscription(CollisionMonitorState, "/collision_monitor_state", self.obstacle, 10)
             self.node.create_subscription(NavPath, "/plan", self.plan, 10)
+            self.node.create_timer(COLLISION_RELAY_PERIOD, self.collision_tick)
             self.node.create_timer(0.05, self.tick)
             self.executor = SingleThreadedExecutor()
             self.executor.add_node(self.node)
@@ -272,6 +274,10 @@ class LiveNavigation:
         deadline = received + min(SCAN_RECEIVE_TIMEOUT, COLLISION_SCAN_MAX_AGE - age)
         self.collision_scans.append((deadline, stamp, message))
 
+    def collision_tick(self):
+        if not self.faulted:
+            self.publish_collision_scan(time.monotonic())
+
     def publish_collision_scan(self, now):
         if not self.collision_scans:
             return
@@ -290,6 +296,9 @@ class LiveNavigation:
             frame = (stamp.nanoseconds, target_stamp.nanoseconds)
             if frame == self.published_collision_frame:
                 return
+            if (self.published_collision_frame is not None and now < self.scan_deadline
+                    and frame[0] < self.published_collision_frame[0]):
+                continue
             # Use only measured transforms at both ends and let tf2 interpolate without waiting.
             try:
                 transform = self.tf.lookup_transform_full("base_link", target_stamp, scan.header.frame_id,
@@ -687,7 +696,6 @@ class LiveNavigation:
         if stop_reason:
             self.finish("停止", stop_reason)
         self.update_position()
-        self.publish_collision_scan(now)
         sensors = now < self.scan_deadline and now - self.odom_time < 0.65
         localized = self.initial_sent is not None and self.position is not None and self.confident is not None and sensors
         nav_active = self.start_navigation_when_localized(now, localized)

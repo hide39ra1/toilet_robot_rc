@@ -478,6 +478,7 @@ class LiveTest(unittest.TestCase):
             delayed = SimpleNamespace(**vars(reading))
             delayed.header = SimpleNamespace(frame_id="laser", stamp=SimpleNamespace(nanoseconds=1_388_000_000))
             self.nav.collision_scans.clear()
+            self.nav.published_collision_frame = None
             self.nav.scan(delayed)
             self.nav.publish_collision_scan(10)
             self.assertAlmostEqual(self.nav.scan_deadline, 10.088)
@@ -524,6 +525,25 @@ class LiveTest(unittest.TestCase):
             self.nav.publish_collision_scan(10.31)
             self.assertEqual(self.nav.collision_scan_pub.publish.call_count, 2)
             self.assertEqual(self.nav.scan_deadline, 10.3)
+
+    def test_collision_relay_does_not_replace_a_fresh_cloud_with_an_older_scan(self):
+        older = SimpleNamespace(nanoseconds=1_700_000_000)
+        newer = SimpleNamespace(nanoseconds=1_900_000_000)
+        self.nav.collision_scans.extend((10.4, stamp, SimpleNamespace(header=SimpleNamespace(frame_id="laser")))
+                                        for stamp in (older, newer))
+        self.nav.published_collision_frame = (newer.nanoseconds, newer.nanoseconds)
+        self.nav.node = Mock()
+        self.nav.node.get_clock.return_value.now.return_value.nanoseconds = 2_000_000_000
+        self.nav.tf = Mock()
+        self.nav.tf.lookup_transform.return_value.header.stamp = SimpleNamespace(nanoseconds=1_950_000_000)
+        self.nav.tf.lookup_transform_full.side_effect = [LookupError(), Mock()]
+        self.nav.collision_scan_pub = Mock()
+        with patch.object(live.Time, "from_msg", side_effect=lambda stamp: stamp), \
+                patch.object(live.time, "monotonic", return_value=10.1):
+            self.nav.collision_tick()
+        self.nav.tf.lookup_transform_full.assert_called_once()
+        self.nav.collision_scan_pub.publish.assert_not_called()
+        self.assertEqual(self.nav.published_collision_frame[0], newer.nanoseconds)
 
     def test_collision_cloud_keeps_all_valid_beams_at_full_precision(self):
         reading = SimpleNamespace(header=SimpleNamespace(stamp=object()),

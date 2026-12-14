@@ -25,6 +25,8 @@ def parameters(args, map_path):
     vx, vy, wz = args.max_forward, args.max_sideways, args.max_turn
     half_x, half_y = protected_half_extents(args.length, args.width)
     footprint = str([[half_x, half_y], [half_x, -half_y], [-half_x, -half_y], [-half_x, half_y]])
+    # Nav2 recomputes the inscribed radius from the polygon using floating point.
+    inflation_radius = min(half_x, half_y) + 0.000001
 
     def costmap(frame, rolling):
         values = {
@@ -40,7 +42,7 @@ def parameters(args, map_path):
                                "scan": {"topic": "/scan", "data_type": "LaserScan", "marking": True,
                                         "clearing": True, "obstacle_max_range": 3.5, "raytrace_max_range": 4.0}},
             "inflation_layer": {"plugin": "nav2_costmap_2d::InflationLayer",
-                                "inflation_radius": min(half_x, half_y), "cost_scaling_factor": 3.0},
+                                "inflation_radius": inflation_radius, "cost_scaling_factor": 3.0},
         }
         if rolling:
             edge = max(4, math.ceil(2 * (max(half_x, half_y) + 1)))

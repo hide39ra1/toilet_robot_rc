@@ -44,9 +44,10 @@ def generate_launch_description():
         ExecuteProcess(cmd=[sys.executable, "-u", str(scan_relay)], name="scan_relay", output="screen"),
         Node(package="rf2o_laser_odometry", executable="rf2o_laser_odometry_node",
              name="rf2o_laser_odometry_node", output="screen",
+             arguments=["--ros-args", "--log-level", "rf2o_laser_odometry_node:=warn"],
              parameters=[{"laser_scan_topic": "/scan", "odom_topic": "/odom_rf2o", "publish_tf": True,
                           "base_frame_id": "base_link", "odom_frame_id": "odom",
-                          "init_pose_from_topic": "", "freq": 10.0}]),
+                          "init_pose_from_topic": "", "freq": 20.0}]),
         *(Node(package=package, executable=executable, name=name, parameters=[params], output="screen",
                condition=UnlessCondition(odometry_only),
                remappings=[("cmd_vel", "/cmd_vel_dwb")] if name == "controller_server" else [])
