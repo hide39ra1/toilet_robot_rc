@@ -3,25 +3,11 @@
 const destinationButtons = [...document.querySelectorAll("[data-go]")];
 const lidarCanvas = $("lidar");
 const lidarContext = lidarCanvas.getContext("2d");
-const lidarColors = ["#0075c2", "#79488c"];
+const lidarColor = "#0075c2";
 const lidarRange = 4;
-let scan = null, rearHalfAngle = 0;
+let scan = null;
 
 function mapLoaded() {}
-
-function drawRearSector(context, x, y, radius, heading, lineWidth) {
-  if (!rearHalfAngle) return;
-  const rear = Math.PI - heading;
-  context.beginPath();
-  context.moveTo(x, y);
-  context.arc(x, y, radius, rear - rearHalfAngle, rear + rearHalfAngle);
-  context.closePath();
-  context.fillStyle = "#79488c28";
-  context.fill();
-  context.strokeStyle = lidarColors[1];
-  context.lineWidth = lineWidth;
-  context.stroke();
-}
 
 mapOverlay = (context) => {
   if (!scan?.pose) return;
@@ -29,13 +15,10 @@ mapOverlay = (context) => {
   const cos = Math.cos(heading) / map.resolution;
   const sin = Math.sin(heading) / map.resolution;
   const size = Math.max(1, 1.8 * map.width / (canvas.clientWidth || map.width));
-  const [sensorForward, sensorLeft] = scan.sensor ?? [0, 0];
-  drawRearSector(context, column + sensorForward * cos - sensorLeft * sin,
-    row - sensorForward * sin - sensorLeft * cos, lidarRange / map.resolution, heading, size / 2);
-  for (const [forward, left, excluded] of scan.points) {
+  context.fillStyle = lidarColor;
+  for (const [forward, left] of scan.points) {
     const x = column + forward * cos - left * sin;
     const y = row - forward * sin - left * cos;
-    context.fillStyle = lidarColors[Number(excluded)];
     context.fillRect(x - size / 2, y - size / 2, size, size);
   }
 };
@@ -46,7 +29,6 @@ function drawLidar() {
   const scale = (center - 17) / lidarRange;
   const [sensorForward, sensorLeft] = scan?.sensor ?? [0, 0];
   context.clearRect(0, 0, lidarCanvas.width, lidarCanvas.height);
-  drawRearSector(context, center, center, lidarRange * scale, Math.PI / 2, 1.2);
   context.strokeStyle = "#dbe3db";
   context.lineWidth = 1;
   context.fillStyle = "#526960";
@@ -60,10 +42,10 @@ function drawLidar() {
     context.stroke();
     context.fillText(metres + " m", center + metres * scale / Math.SQRT2 + 3, center + metres * scale / Math.SQRT2);
   }
-  for (const [forward, left, excluded] of scan?.points ?? []) {
+  context.fillStyle = lidarColor;
+  for (const [forward, left] of scan?.points ?? []) {
     const x = forward - sensorForward, y = left - sensorLeft;
     if (x ** 2 + y ** 2 > lidarRange ** 2) continue;
-    context.fillStyle = lidarColors[Number(excluded)];
     context.fillRect(center - y * scale - 1, center - x * scale - 1, 2, 2);
   }
   context.fillStyle = "#185947";
@@ -81,11 +63,6 @@ async function pollScan() {
     const response = await fetch("/api/scan", {signal: AbortSignal.timeout(900)});
     if (!response.ok) throw new Error();
     scan = await response.json();
-    if (Number.isFinite(scan.rear_half_angle) && scan.rear_half_angle !== rearHalfAngle) {
-      rearHalfAngle = scan.rear_half_angle;
-      const degrees = Math.round(rearHalfAngle * 360 / Math.PI);
-      $("lidar-sector-label").textContent = "走行判定から除外する後方" + degrees + "°";
-    }
     if (scan.state === "waiting") message = "測距データを待っています";
     else if (scan.state === "mounting") message = "LiDARの取付座標を待っています";
     else if (!scan.points.length) message = "有効な測距点がありません";

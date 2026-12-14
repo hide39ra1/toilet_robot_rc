@@ -14,7 +14,6 @@ from map_store import STATIONS, MapStore, lock_map
 from nav_config import VEHICLE_LENGTH, VEHICLE_WIDTH
 from protocol import ESP32, NAV_MAX_PWM
 from runtime import install_shutdown_signals, lock_robot
-from scan_filter import REAR_HALF_ANGLE
 from server import make_server
 
 
@@ -38,7 +37,7 @@ class DriveControls:
 
     def scan(self):
         state = self.live.scan_snapshot()
-        state["rear_half_angle"] = REAR_HALF_ANGLE
+        state["rear_half_angle"] = 0.0
         if state["pose"] is not None:
             state["pose"] = self.store.cell_pose(*state["pose"])
         return state

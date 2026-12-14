@@ -17,7 +17,7 @@ def generate_launch_description():
     odometry_only = LaunchConfiguration("odometry_only")
     # ROS launches this file by path, including when the mapping launcher includes it.
     geometry = run_path(str(Path(__file__).with_name("nav_config.py")))
-    scan_filter = Path(__file__).with_name("scan_filter.py")
+    scan_relay = Path(__file__).with_name("scan_relay.py")
     localization = [
         ("nav2_map_server", "map_server", "map_server"),
         ("nav2_amcl", "amcl", "amcl"),
@@ -41,8 +41,7 @@ def generate_launch_description():
              parameters=[{"channel_type": "serial", "serial_port": ParameterValue(lidar, value_type=str),
                           "serial_baudrate": 115200, "frame_id": "laser",
                           "inverted": False, "angle_compensate": True}]),
-        ExecuteProcess(cmd=[sys.executable, "-u", str(scan_filter)],
-                       name="rear_scan_filter", output="screen"),
+        ExecuteProcess(cmd=[sys.executable, "-u", str(scan_relay)], name="scan_relay", output="screen"),
         Node(package="rf2o_laser_odometry", executable="rf2o_laser_odometry_node",
              name="rf2o_laser_odometry_node", output="screen",
              parameters=[{"laser_scan_topic": "/scan", "odom_topic": "/odom_rf2o", "publish_tf": True,

@@ -24,7 +24,7 @@ from map_store import FREE, WALL, UNKNOWN, MapStore, lock_map, read_pgm
 from nav_config import parameters
 from protocol import drive_command
 from runtime import lock_robot
-from scan_filter import REAR_HALF_ANGLE, mask_rear_ranges
+from scan_relay import main as relay_main
 from scan_view import scan_points
 from server import make_server
 
@@ -51,23 +51,43 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(read_pgm(b"P5\r\n2 1\r\n255\r\n\x0a\xff")[-1], bytes([10, 255]))
         self.assertEqual(read_pgm(b"P2 # header\n2 1\n255\n0 128")[-1], bytes([0, 128]))
 
-    def test_scan_masks_rear_150_degrees_with_the_installed_lidar_yaw(self):
-        # Beam zero in the sensor frame faces the rear with the installed yaw.
-        angles = (-76, -75, 0, 75, 76, 90, 180, 285, 284)
-        filtered = [mask_rear_ranges([2.0], math.radians(angle), 0, math.pi)[0] for angle in angles]
-        self.assertEqual([math.isnan(value) for value in filtered],
-                         [False, True, True, True, False, False, False, True, False])
-        scan = [2.0] * 1440
-        filtered = mask_rear_ranges(scan, -math.pi, math.radians(.25), math.pi)
-        self.assertEqual(len(filtered), len(scan))
-        self.assertEqual(sum(map(math.isnan, filtered)), 601)
-        self.assertEqual(scan, [2.0] * 1440)
+    def test_scan_relay_preserves_all_angles_after_mounting_transform_is_ready(self):
+        ros = Mock()
+        node = ros.create_node.return_value
+        buffer = Mock()
+        buffer.lookup_transform.side_effect = [LookupError(), None]
+        ranges = [1 + i / 1000 for i in range(720)]
+        scan = SimpleNamespace(header=SimpleNamespace(frame_id="laser", stamp=1), ranges=ranges.copy(),
+                               angle_min=-math.pi, angle_increment=math.tau / len(ranges))
 
-    def test_lidar_view_projects_mounting_pose_and_marks_excluded_beams(self):
+        def receive_samples(_):
+            callback = node.create_subscription.call_args.args[2]
+            callback(scan)
+            node.create_publisher.return_value.publish.assert_not_called()
+            callback(scan)
+
+        ros.spin.side_effect = receive_samples
+        modules = {
+            "rclpy": ros,
+            "rclpy.executors": SimpleNamespace(ExternalShutdownException=RuntimeError),
+            "rclpy.qos": SimpleNamespace(qos_profile_sensor_data=object()),
+            "rclpy.time": SimpleNamespace(Time=Mock()),
+            "sensor_msgs.msg": SimpleNamespace(LaserScan=object()),
+            "tf2_ros": SimpleNamespace(Buffer=lambda: buffer, TransformException=LookupError,
+                                       TransformListener=Mock()),
+        }
+        with patch.dict(sys.modules, modules):
+            relay_main()
+        self.assertEqual(node.create_subscription.call_args.args[1], "/scan_raw")
+        self.assertEqual(node.create_publisher.call_args.args[1], "/scan")
+        node.create_publisher.return_value.publish.assert_called_once_with(scan)
+        self.assertEqual(scan.ranges, ranges)
+
+    def test_lidar_view_projects_front_and_rear_beams(self):
         scan = SimpleNamespace(ranges=[1.0, 2.0, 3.0, 4.0, math.nan, math.inf, 0.0, 11.0],
                                angle_min=0.0, angle_increment=math.pi / 2, range_min=.1, range_max=10.0)
         self.assertEqual(scan_points(scan, (.1, -.2, math.pi)),
-                         [[-.9, -.2, True], [.1, -2.2, False], [3.1, -.2, False], [.1, 3.8, False]])
+                         [[-.9, -.2, False], [.1, -2.2, False], [3.1, -.2, False], [.1, 3.8, False]])
 
     def test_edited_map_is_used_and_original_is_unchanged(self):
         initial_yaml, initial_image = self.source.read_bytes(), self.image.read_bytes()
@@ -334,7 +354,7 @@ class PrototypeTest(unittest.TestCase):
                     self.assertEqual(response.status, 200 if page == "drive" else 404)
                     if page == "drive":
                         self.assertEqual(live_scan["points"], [[1, 0, False]])
-                        self.assertAlmostEqual(live_scan["rear_half_angle"], REAR_HALF_ANGLE)
+                        self.assertEqual(live_scan["rear_half_angle"], 0.0)
                         self.assertAlmostEqual(live_scan["pose"]["column"], 7.5)
                         self.assertAlmostEqual(live_scan["pose"]["row"], 4.5)
                         self.assertAlmostEqual(live_scan["pose"]["heading"], .2)
@@ -394,6 +414,8 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(float(coordinates["--x"]), -.22)
         self.assertEqual(float(coordinates["--y"]), .20)
         self.assertAlmostEqual(float(coordinates["--yaw"]), math.pi)
+        command = stubs["launch.actions"].ExecuteProcess.call_args.kwargs["cmd"]
+        self.assertEqual(Path(command[-1]), launch_file.with_name("scan_relay.py"))
 
     def test_serial_command_axes_limits_and_stop(self):
         limits = (0.4, 0.3, 0.5)

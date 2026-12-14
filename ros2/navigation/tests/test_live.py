@@ -1,7 +1,7 @@
 import importlib.util
 import math
 from pathlib import Path
-from struct import pack, unpack
+from struct import iter_unpack, pack, unpack
 import sys
 from types import SimpleNamespace
 import unittest
@@ -492,12 +492,13 @@ class LiveTest(unittest.TestCase):
 
     def test_collision_cloud_keeps_all_valid_beams_at_full_precision(self):
         reading = SimpleNamespace(header=SimpleNamespace(stamp=object()),
-                                  angle_min=0.0, angle_increment=.001, range_min=.1, range_max=4.0,
+                                  angle_min=0.0, angle_increment=math.tau / 800, range_min=.1, range_max=4.0,
                                   ranges=[.1998] * 800 + [float("nan"), float("inf"), 0.0, 5.0])
         cloud = live.collision_cloud(reading, (-.1, 0.0, 0.0))
         self.assertEqual(cloud.width, 800)
         self.assertEqual(cloud.row_step, 12 * 800)
         self.assertAlmostEqual(unpack("<fff", cloud.data[:12])[0], .0998)
+        self.assertAlmostEqual(min(x for x, _, _ in iter_unpack("<fff", cloud.data)), -.2998)
 
     def test_lidar_snapshot_keeps_live_points_when_map_transform_is_unavailable(self):
         stamp = SimpleNamespace(nanoseconds=100)
@@ -513,7 +514,7 @@ class LiveTest(unittest.TestCase):
                 patch.object(live.Time, "from_msg", return_value=stamp):
             self.nav.raw_scan(reading)
             self.assertEqual(self.nav.scan_snapshot(),
-                             {"state": "live", "points": [[-2.22, .20, True]], "pose": None,
+                             {"state": "live", "points": [[-2.22, .20, False]], "pose": None,
                               "sensor": (-.22, .20)})
         with patch.object(live.time, "monotonic", return_value=11):
             self.assertEqual(self.nav.scan_snapshot(), {"state": "waiting", "points": [], "pose": None})

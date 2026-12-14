@@ -2,8 +2,6 @@
 
 import math
 
-from scan_filter import is_rear_beam
-
 
 def projected_beams(scan, mounting_pose):
     sensor_x, sensor_y, sensor_yaw = mounting_pose
@@ -16,10 +14,10 @@ def projected_beams(scan, mounting_pose):
         x = sensor_x + distance * math.cos(angle)
         y = sensor_y + distance * math.sin(angle)
         if math.isfinite(x) and math.isfinite(y):
-            yield x, y, angle
+            yield x, y
 
 
 def scan_points(scan, mounting_pose):
-    points = [[round(x, 3), round(y, 3), is_rear_beam(angle)]
-              for x, y, angle in projected_beams(scan, mounting_pose)]
+    # Keep the existing scan API's exclusion flag for clients of /api/scan.
+    points = [[round(x, 3), round(y, 3), False] for x, y in projected_beams(scan, mounting_pose)]
     return [points[index * len(points) // 720] for index in range(720)] if len(points) > 720 else points

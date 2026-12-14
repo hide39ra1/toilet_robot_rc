@@ -56,7 +56,7 @@ def planar_pose(position, rotation):
 
 
 def collision_cloud(scan, pose):
-    data = b"".join(pack("<fff", x, y, 0.0) for x, y, _ in projected_beams(scan, pose))
+    data = b"".join(pack("<fff", x, y, 0.0) for x, y in projected_beams(scan, pose))
     if not data:
         return None
     cloud = PointCloud2()

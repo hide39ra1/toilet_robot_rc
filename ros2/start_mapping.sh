@@ -59,7 +59,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-printf '後方150°を除外しています。Enterで地図保存、qで終了します。\n'
+printf 'LiDARの全周を使って地図を作成します。Enterで地図保存、qで終了します。\n'
 map_number=0
 while kill -0 "$mapping_pid" 2>/dev/null; do
   if IFS= read -r -t 1 action; then
