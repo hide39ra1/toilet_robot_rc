@@ -115,6 +115,7 @@ async function poll() {
   $("status").textContent = status.state;
   $("detail").textContent = status.detail;
   renderDriveOutput(status.output);
+  renderDriveDiagnostics(status.diagnostics);
   refresh();
   if (JSON.stringify(previousStatus) !== JSON.stringify(status)) redraw();
 }
@@ -130,6 +131,21 @@ function renderDriveOutput(output) {
   show("motor-pwm", output?.pwm && "車輪PWM　" + output.pwm.join("% / ") + "%");
   const speed = output?.forward_speed;
   show("forward-speed", speed == null ? null : "推定前進速度　" + speed.toFixed(2) + " m/s");
+}
+
+function renderDriveDiagnostics(diagnostics) {
+  const current = diagnostics?.current;
+  const last = diagnostics?.last_stop;
+  $("drive-diagnostics").hidden = !current && !last;
+  const stages = {idle: "発進許可未取得", arming: "発進許可待ち", ready: "発進許可あり"};
+  const show = (id, text) => {
+    $(id).textContent = text ?? "";
+    $(id).hidden = !text;
+  };
+  const signals = (data) => `Nav2 ${data.nav2} ／ 衝突監視 ${data.monitor} ／ ESP32 ${stages[data.board] ?? "不明"}`;
+  show("current-command-status", current && signals(current));
+  show("last-stop-reason", last && `前回の停止理由　${last.reason}`);
+  show("last-stop-command-status", last && signals(last));
 }
 
 async function startup() {
@@ -150,6 +166,7 @@ async function updateStatus() {
     $("status").textContent = "接続が切れました";
     $("detail").textContent = "再接続を待っています";
     renderDriveOutput(null);
+    renderDriveDiagnostics(null);
     refresh();
     redraw();
   } finally {

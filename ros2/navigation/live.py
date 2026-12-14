@@ -34,7 +34,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from nav_config import COLLISION_SCAN_MAX_AGE, COLLISION_SCAN_TOPIC, parameters
 from protocol import command_axes, drive_command, estimated_motion
 from recovery import (ESCAPE_DISTANCE, ESCAPE_DURATION, ESCAPE_PWM, alignment_direction, approach_hits,
-                      escape_direction, protected_footprint)
+                      escape_direction, inside, protected_footprint)
 from runtime import stop_ros_group
 from scan_view import projected_beams, scan_points
 
@@ -178,6 +178,9 @@ class LiveNavigation:
         self.command = self.position = self.confident = None
         self.controller_time = float("-inf")
         self.controller_requests_motion = False
+        self.monitor_time = float("-inf")
+        self.monitor_requests_motion = False
+        self.last_stop = None
         self.path = []
         self.raw_scans = deque(maxlen=8)
         self.collision_scans = deque(maxlen=8)
@@ -407,8 +410,10 @@ class LiveNavigation:
     def velocity(self, message):
         if self.goal and self.goal.handle:
             command = (message.linear.x, message.linear.y, message.angular.z)
-            if self.controller_requests_motion or not any(command):
-                self.command, self.command_time = command, time.monotonic()
+            self.monitor_time = time.monotonic()
+            self.monitor_requests_motion = any(command)
+            if self.controller_requests_motion or not self.monitor_requests_motion:
+                self.command, self.command_time = command, self.monitor_time
 
     def obstacle(self, message):
         with self.lock:
@@ -422,6 +427,15 @@ class LiveNavigation:
                 self.block_reason = "衝突監視用のLiDARデータまたは座標変換が不安定です"
             else:
                 self.block_reason = "停止領域で障害物を検出しました"
+                if self.wall_blocked:
+                    points = self.collision_points(time.monotonic())
+                    nearest = min((point for point in points if inside(point, self.protection)),
+                                  key=lambda point: math.hypot(*point), default=None)
+                    if nearest is not None:
+                        x, y = nearest
+                        fore = "前" if x >= 0 else "後ろ"
+                        side = "左" if y >= 0 else "右"
+                        self.block_reason += f"（機体中心から{fore}{abs(x)*100:.0f} cm・{side}{abs(y)*100:.0f} cm）"
 
     def confirm_collision_clearance(self, now, sensors_ready):
         if not sensors_ready or not self.collision_clear:
@@ -439,6 +453,18 @@ class LiveNavigation:
             self.path = [(p.pose.position.x, p.pose.position.y) for p in poses[::max(1, len(poses)//250)]
                          if math.isfinite(p.pose.position.x) and math.isfinite(p.pose.position.y)]
 
+    def command_status(self, now):
+        def signal(received, requests_motion):
+            if not math.isfinite(received):
+                return "未受信"
+            if now - received > VELOCITY_TIMEOUT:
+                return "途絶"
+            return "走行指令" if requests_motion else "停止指令"
+
+        return {"nav2": signal(self.controller_time, self.controller_requests_motion),
+                "monitor": signal(self.monitor_time, self.monitor_requests_motion),
+                "board": self.board.stage}
+
     def snapshot(self):
         with self.lock:
             destination = self.goal or self.recovery_goal
@@ -450,7 +476,9 @@ class LiveNavigation:
                     "retry_available": self.retry_available(),
                     "busy": destination is not None or self.pending is not None or bool(self.retiring),
                     "goal": destination.name if destination else None, "robot": self.position,
-                    "path": list(self.path), "output": output}
+                    "path": list(self.path), "output": output,
+                    "diagnostics": {"current": self.command_status(now) if self.goal else None,
+                                    "last_stop": self.last_stop}}
 
     def retry_available(self):
         return (self.recovery_goal is not None and self.escape is None and self.pending is None
@@ -469,6 +497,8 @@ class LiveNavigation:
                 raise ValueError("自己位置とLiDARを確認し、準備完了になってから発進してください")
             if action == "initial" and self.initial_pose_pub.get_subscription_count() == 0:
                 raise ValueError("AMCLの起動後に初期位置を設定してください")
+            if action in ("initial", "go"):
+                self.last_stop = None
             self.pending = (action, name, pose)
             self.browser_time = time.monotonic()
 
@@ -502,6 +532,8 @@ class LiveNavigation:
         self.path, self.command = [], None
         self.controller_time = float("-inf")
         self.controller_requests_motion = False
+        self.monitor_time = float("-inf")
+        self.monitor_requests_motion = False
         self.alignment_active = False
         self.state, self.detail = "経路計算中", ""
         message = NavigateToPose.Goal()
@@ -555,7 +587,9 @@ class LiveNavigation:
             self.retry_after = now + 0.7
             self.approach_command = approach
 
-    def finish(self, state, detail, cancel=True, retain=False):
+    def finish(self, state, detail, cancel=True, retain=False, record_stop=True):
+        if record_stop and detail and self.board and self.goal:
+            self.last_stop = {"reason": detail, **self.command_status(time.monotonic())}
         try:
             if self.board:
                 self.board.stop()
@@ -717,7 +751,7 @@ class LiveNavigation:
             request, self.pending = self.pending, None
             action, name, pose = request
             if action == "stop":
-                self.finish("停止", "ブラウザから停止しました")
+                self.finish("停止", "ブラウザから停止しました", record_stop=False)
             elif action == "retry":
                 if self.recovery_goal is not None:
                     self.retry_count = self.escape_count = 0

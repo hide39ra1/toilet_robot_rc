@@ -276,6 +276,26 @@ class LiveTest(unittest.TestCase):
         self.nav.step(13.5)
         self.assertTrue(self.nav.ready)
 
+    def test_drive_diagnostics_keep_the_detected_point_and_command_stages_after_stop(self):
+        self.set_travel_scene((.26, .04), (.9, 0))
+        self.nav.goal.pose = (2, 3, 0)
+        self.nav.controller_requests_motion = True
+        self.nav.monitor_time = 10
+        self.nav.board.output_snapshot.return_value = {"axes": None, "pwm": [0] * 4}
+        self.nav.initial_pose_pub = Mock()
+        self.nav.initial_pose_pub.get_subscription_count.return_value = 1
+        with patch.object(live.time, "monotonic", return_value=10):
+            self.nav.obstacle(SimpleNamespace(action_type=1, polygon_name="stop_zone"))
+            self.nav.step(10)
+            diagnostic = self.nav.snapshot()["diagnostics"]
+        self.assertIsNone(diagnostic["current"])
+        self.assertIn("前26 cm・左4 cm", diagnostic["last_stop"]["reason"])
+        self.assertEqual(diagnostic["last_stop"]["nav2"], "走行指令")
+        self.assertEqual(diagnostic["last_stop"]["monitor"], "停止指令")
+        self.assertEqual(diagnostic["last_stop"]["board"], "ready")
+        self.nav.board.stop.assert_called_once_with()
+        self.nav.board.send.assert_not_called()
+
     def test_invalid_collision_source_keeps_destination_until_the_monitor_recovers(self):
         goal = self.nav.goal
         goal.pose = (2, 3, 0)
