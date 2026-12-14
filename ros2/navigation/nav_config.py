@@ -63,7 +63,7 @@ def parameters(args, map_path):
                           "use_astar": True, "allow_unknown": False},
         }},
         "controller_server": {"ros__parameters": {
-            "controller_frequency": 20.0, "odom_topic": "/odom_rf2o", "failure_tolerance": 0.6,
+            "controller_frequency": 10.0, "odom_topic": "/odom_rf2o", "failure_tolerance": 0.6,
             "enable_stamped_cmd_vel": False, "min_x_velocity_threshold": 0.001,
             "min_y_velocity_threshold": 0.001, "min_theta_velocity_threshold": 0.001,
             "progress_checker_plugins": ["progress_checker"], "goal_checker_plugins": ["goal_checker"],
@@ -79,7 +79,7 @@ def parameters(args, map_path):
                 "max_vel_theta": wz, "min_speed_xy": 0.0, "max_speed_xy": max(vx, vy),
                 "min_speed_theta": 0.0, "acc_lim_x": vx * 2, "acc_lim_y": vy * 2, "acc_lim_theta": wz * 2,
                 "decel_lim_x": -vx * 2, "decel_lim_y": -vy * 2, "decel_lim_theta": -wz * 2,
-                "vx_samples": 12, "vy_samples": 13, "vtheta_samples": 15, "sim_time": 1.5,
+                "vx_samples": 9, "vy_samples": 9, "vtheta_samples": 11, "sim_time": 1.5,
                 "linear_granularity": 0.04, "angular_granularity": 0.04, "transform_tolerance": 0.4,
                 "xy_goal_tolerance": GOAL_XY_TOLERANCE, "trans_stopped_velocity": 0.04, "stateful": False,
                 "critics": ["RotateToGoal", "Oscillation", "ObstacleFootprint", "PathDist", "GoalDist"],

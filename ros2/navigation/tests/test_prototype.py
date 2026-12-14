@@ -373,7 +373,12 @@ class PrototypeTest(unittest.TestCase):
         args = SimpleNamespace(length=.48, width=.44, max_forward=.4, max_sideways=.3, max_turn=.5)
         config = parameters(args, self.store.map_path)
         self.assertEqual(config["map_server"]["ros__parameters"]["yaml_filename"], str(self.store.map_path))
-        self.assertEqual(config["controller_server"]["ros__parameters"]["FollowPath"]["min_vel_x"], 0.0)
+        controller = config["controller_server"]["ros__parameters"]
+        self.assertEqual(controller["controller_frequency"], 10.0)
+        follow = controller["FollowPath"]
+        self.assertEqual(follow["min_vel_x"], 0.0)
+        self.assertEqual((follow["vx_samples"], follow["vy_samples"], follow["vtheta_samples"]), (9, 9, 11))
+        self.assertIn("ObstacleFootprint", follow["critics"])
         self.assertFalse(config["planner_server"]["ros__parameters"]["GridBased"]["allow_unknown"])
         collision = config["collision_monitor"]["ros__parameters"]
         self.assertEqual(collision["scan"]["topic"], "/collision_scan")

@@ -43,6 +43,7 @@ HERE = Path(__file__).resolve().parent
 COLLISION_CLEAR_SECONDS = 1.0
 SCAN_RECEIVE_TIMEOUT = 0.45
 COLLISION_RELAY_PERIOD = 0.02
+VELOCITY_TIMEOUT = 0.25
 RECOVERY_ATTEMPTS = 3
 RC_MOTION = re.compile(rb"^RC: .*? \| vx=([+-]\d+\.\d+) vy=([+-]\d+\.\d+) wz=([+-]\d+\.\d+) \|")
 RC_MOTOR_PWM = re.compile(rb"\bMOTOR_PWM=(?:ON|ZERO) \((\d+)/(\d+)/(\d+)/(\d+)\)")
@@ -175,6 +176,8 @@ class LiveNavigation:
         self.retry_count = self.escape_count = 0
         self.retiring = set()
         self.command = self.position = self.confident = None
+        self.controller_time = float("-inf")
+        self.controller_requests_motion = False
         self.path = []
         self.raw_scans = deque(maxlen=8)
         self.collision_scans = deque(maxlen=8)
@@ -222,8 +225,8 @@ class LiveNavigation:
             self.node.create_subscription(LaserScan, "/scan_raw", self.raw_scan, qos_profile_sensor_data)
             self.node.create_subscription(Odometry, "/odom_rf2o", self.odom, qos_profile_sensor_data)
             self.node.create_subscription(PoseWithCovarianceStamped, "/amcl_pose", self.localize, 10)
-            self.node.create_subscription(Twist, "/cmd_vel_dwb", self.controller_velocity, 10)
-            self.node.create_subscription(Twist, "/cmd_vel", self.velocity, 10)
+            self.node.create_subscription(Twist, "/cmd_vel_dwb", self.controller_velocity, 1)
+            self.node.create_subscription(Twist, "/cmd_vel", self.velocity, 1)
             self.node.create_subscription(CollisionMonitorState, "/collision_monitor_state", self.obstacle, 10)
             self.node.create_subscription(NavPath, "/plan", self.plan, 10)
             self.node.create_timer(COLLISION_RELAY_PERIOD, self.collision_tick)
@@ -385,10 +388,15 @@ class LiveNavigation:
         # Apply final alignment before Collision Monitor, which still filters the actual command.
         if not self.goal or not self.goal.handle or self.faulted:
             return
+        now = time.monotonic()
+        self.controller_time = now
+        self.controller_requests_motion = any((message.linear.x, message.linear.y, message.angular.z))
         self.alignment_active = False
-        if self.ready and self.goal.pose is not None and self.position is not None and (
-                message.linear.x or message.linear.y or message.angular.z):
-            direction = alignment_direction(self.collision_points(time.monotonic()), self.store,
+        if not self.controller_requests_motion:
+            # Collision Monitor can stop publishing repeated zero commands.
+            self.command, self.command_time = (0.0, 0.0, 0.0), now
+        elif self.ready and self.goal.pose is not None and self.position is not None:
+            direction = alignment_direction(self.collision_points(now), self.store,
                                             self.position, self.goal.pose, self.args.length, self.args.width)
             if direction is not None:
                 message = Twist()
@@ -398,8 +406,9 @@ class LiveNavigation:
 
     def velocity(self, message):
         if self.goal and self.goal.handle:
-            self.command = (message.linear.x, message.linear.y, message.angular.z)
-            self.command_time = time.monotonic()
+            command = (message.linear.x, message.linear.y, message.angular.z)
+            if self.controller_requests_motion or not any(command):
+                self.command, self.command_time = command, time.monotonic()
 
     def obstacle(self, message):
         with self.lock:
@@ -491,6 +500,8 @@ class LiveNavigation:
         self.goal = goal
         self.recovery_reason = ""
         self.path, self.command = [], None
+        self.controller_time = float("-inf")
+        self.controller_requests_motion = False
         self.alignment_active = False
         self.state, self.detail = "経路計算中", ""
         message = NavigateToPose.Goal()
@@ -747,11 +758,13 @@ class LiveNavigation:
             self.postpone_goal(now, "保護範囲確認中", self.block_reason)
         elif not self.ready:
             self.finish("停止", "自己位置またはLiDARの更新が途切れました")
-        elif self.command is None:
-            if now - self.goal.sent > 8.0:
-                self.finish("停止", "Nav2から速度指令が届きませんでした")
-        elif now - self.command_time > 0.25:
-            self.finish("停止", "速度指令の通信が途切れました")
+        elif self.command is None and now - self.goal.sent <= 8.0:
+            return
+        elif self.command is None or now - min(self.command_time, self.controller_time) > VELOCITY_TIMEOUT:
+            detail = ("Nav2からの速度指令が途切れました（/cmd_vel_dwb）"
+                      if now - self.controller_time > VELOCITY_TIMEOUT
+                      else "衝突監視からの速度指令が途切れました（/cmd_vel）")
+            self.postpone_goal(now, "速度指令待ち", detail)
         else:
             command = drive_command(self.command, self.limits, self.args.min_pwm)
             motion = estimated_motion(command, self.limits)

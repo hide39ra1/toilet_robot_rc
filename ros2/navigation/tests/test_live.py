@@ -71,6 +71,7 @@ class LiveTest(unittest.TestCase):
         self.nav.browser_time = 10
         self.nav.goal = live.Goal("a", 9, Mock())
         self.nav.command, self.nav.command_time = (.2, 0, 0), 10
+        self.nav.controller_time = 10
 
     def refresh_sensors(self, now):
         self.nav.scan_deadline = now + .45
@@ -309,6 +310,47 @@ class LiveTest(unittest.TestCase):
         self.nav.step(10)
         self.nav.board.send.assert_called_once_with(b"NAV DRIVE 0 0 0\n", 10)
         self.assertEqual(self.nav.state, "発進待ち")
+
+    def test_controller_zeros_keep_the_robot_stopped_if_the_monitor_suppresses_repeated_zeros(self):
+        stop = live.Twist()
+        late_motion = live.Twist()
+        late_motion.linear.x = .2
+        for now in (10.05, 10.25, 10.45, 10.65, 10.85, 11.05):
+            self.refresh_sensors(now)
+            with patch.object(live.time, "monotonic", return_value=now):
+                self.nav.controller_velocity(stop)
+                self.nav.velocity(late_motion)
+                self.nav.step(now)
+        self.assertEqual(self.nav.state, "発進待ち")
+        self.assertIsNotNone(self.nav.goal)
+        self.assertEqual(self.nav.board.send.call_count, 6)
+        for sent in self.nav.board.send.call_args_list:
+            self.assertEqual(sent.args[0], b"NAV DRIVE 0 0 0\n")
+
+    def test_velocity_timeout_stops_and_retries_the_same_goal_with_the_failed_topic_visible(self):
+        for controller_age, monitored_age, topic in ((.30, .05, "/cmd_vel_dwb"), (.05, .30, "/cmd_vel")):
+            with self.subTest(topic=topic):
+                self.setUp()
+                now = 10.3
+                goal = self.nav.goal
+                goal.pose = (2, 3, 0)
+                self.nav.start_goal = Mock()
+                self.nav.controller_time = now - controller_age
+                self.nav.command_time = now - monitored_age
+                self.refresh_sensors(now)
+                self.nav.step(now)
+                self.assertEqual(self.nav.state, "速度指令待ち")
+                self.assertTrue(self.nav.detail.endswith(f"（{topic}）"))
+                self.assertIs(self.nav.recovery_goal, goal)
+                self.nav.board.stop.assert_called_once_with()
+                self.nav.board.send.assert_not_called()
+                goal.handle.cancel_goal_async.assert_called_once_with()
+
+                self.nav.result(goal, None)
+                self.refresh_sensors(11.1)
+                self.nav.step(11.1)
+                self.nav.start_goal.assert_called_once_with("a", goal.pose, 11.1)
+                self.nav.board.send.assert_not_called()
 
     def test_stall_keeps_destination_for_retry_and_then_holds_after_the_limit(self):
         goal = self.nav.goal
